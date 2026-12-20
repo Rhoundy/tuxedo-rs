@@ -7,7 +7,10 @@ pub mod shutdown;
 mod suspend;
 pub mod util;
 
-use std::future::pending;
+use std::{
+    future::pending,
+    sync::{atomic::AtomicU8, Arc},
+};
 
 use dbus::{FanInterface, PerformanceInterface, ProfileInterface};
 use profiles::Profile;
@@ -84,13 +87,15 @@ async fn start_runtime() {
     let mut fan_runtimes = Vec::new();
     if let Some(device) = &device {
         let available_fans = device.get_number_fans();
+        let fan_targets: Arc<[AtomicU8]> = (0..available_fans).map(|_| AtomicU8::new(0)).collect();
         for fan_idx in 0..available_fans {
             let profile = profile
                 .fans
                 .get(fan_idx as usize)
                 .cloned()
                 .unwrap_or_default();
-            let (handle, runtime) = FanRuntime::new(fan_idx, device.clone(), profile);
+            let (handle, runtime) =
+                FanRuntime::new(fan_idx, device.clone(), profile, fan_targets.clone());
 
             fan_handles.push(handle);
             fan_runtimes.push(runtime);

@@ -2,7 +2,7 @@ use crate::suspend::process_suspend;
 
 use super::{buffer::TemperatureBuffer, FanRuntimeData};
 
-use std::time::Duration;
+use std::{sync::atomic::Ordering, time::Duration};
 
 impl FanRuntimeData {
     #[tracing::instrument(level = "debug", skip(self))]
@@ -11,7 +11,17 @@ impl FanRuntimeData {
             // Add the current temperature to history
             let current_temp = self.update_temp();
 
-            let target_fan_speed = self.profile.calc_target_fan_speed(current_temp);
+            // Like TCC, run every fan at the highest target speed of all fans,
+            // so all fans help when one side of the cooling system gets hot.
+            let own_target_fan_speed = self.profile.calc_target_fan_speed(current_temp);
+            self.fan_targets[usize::from(self.fan_idx)]
+                .store(own_target_fan_speed, Ordering::Relaxed);
+            let target_fan_speed = self
+                .fan_targets
+                .iter()
+                .map(|target| target.load(Ordering::Relaxed))
+                .max()
+                .unwrap_or(own_target_fan_speed);
             let fan_diff = self.fan_speed.abs_diff(target_fan_speed);
 
             // Make small steps to decrease or increase fan speed.
@@ -30,7 +40,7 @@ impl FanRuntimeData {
             let delay = suitable_delay(&self.temp_history, fan_diff);
 
             tracing::debug!(
-                "Fan {}: Current temperature is {current_temp}°C, fan speed: {}%, target fan speed: {target_fan_speed} \
+                "Fan {}: Current temperature is {current_temp}°C, fan speed: {}%, target fan speed: {target_fan_speed} (own: {own_target_fan_speed}) \
                 fan diff: {fan_diff}, fan increment {fan_increment}, delay: {delay:?}", self.fan_idx, self.fan_speed
             );
 

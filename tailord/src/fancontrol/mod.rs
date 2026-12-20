@@ -1,5 +1,5 @@
 use std::{
-    sync::Arc,
+    sync::{atomic::AtomicU8, Arc},
     time::{Duration, Instant},
 };
 
@@ -45,6 +45,9 @@ pub struct FanRuntimeData {
     /// Time of the last fan speed update.
     /// `None` forces an update on the next iteration.
     last_update: Option<Instant>,
+    /// Target speeds of all fans, shared between the fan runtimes.
+    /// Every fan runs at the highest of them.
+    fan_targets: Arc<[AtomicU8]>,
     /// Device i/o interface.
     io: Arc<dyn HardwareDevice>,
     /// The configuration.
@@ -64,6 +67,7 @@ impl FanRuntime {
         fan_idx: u8,
         io: Arc<dyn HardwareDevice>,
         profile: FanProfile,
+        fan_targets: Arc<[AtomicU8]>,
     ) -> (FanRuntimeHandle, FanRuntime) {
         let fan_speed = io.get_fan_speed_percent(fan_idx).unwrap();
         let temp = io.get_fan_temperature(fan_idx).unwrap_or_else(|err| {
@@ -87,6 +91,7 @@ impl FanRuntime {
                     temp_read_failures: 0,
                     fan_speed,
                     last_update: None,
+                    fan_targets,
                     io,
                     profile,
                     fan_idx,
@@ -181,10 +186,7 @@ impl FanRuntimeData {
 
 #[cfg(test)]
 mod test {
-    use std::{
-        io,
-        sync::atomic::{AtomicU8, Ordering},
-    };
+    use std::{io, sync::atomic::Ordering};
 
     use tuxedo_ioctl::hal::IoctlResult;
 
@@ -257,7 +259,8 @@ mod test {
         let device = Arc::new(TestDevice {
             temp: AtomicU8::new(temp),
         });
-        let (_, runtime) = FanRuntime::new(0, device.clone(), FanProfile::default());
+        let fan_targets = Arc::new([AtomicU8::new(0)]);
+        let (_, runtime) = FanRuntime::new(0, device.clone(), FanProfile::default(), fan_targets);
         (device, runtime.data)
     }
 
