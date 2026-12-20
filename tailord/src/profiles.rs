@@ -1,6 +1,8 @@
 use std::{collections::HashMap, path::Component, path::Path};
 
-use crate::{fancontrol::profile::FanProfile, performance::PerformanceProfile};
+use crate::{
+    fancontrol::profile::FanProfile, performance::PerformanceProfile, power::PowerProfile,
+};
 use tailor_api::{ColorProfile, LedControllerMode, LedDeviceInfo, LedProfile, ProfileInfo};
 use zbus::fdo;
 
@@ -85,6 +87,7 @@ pub struct Profile {
     pub fans: Vec<FanProfile>,
     pub leds: HashMap<LedDeviceInfo, ColorProfile>,
     pub performance_profile: Option<PerformanceProfile>,
+    pub power: PowerProfile,
 }
 
 impl Profile {
@@ -99,6 +102,8 @@ impl Profile {
             ProfileInfo::default()
         });
         tracing::info!("Loaded profile at `{ACTIVE_PROFILE_PATH}`: {profile_info:?}");
+
+        let power = PowerProfile::new(&profile_info);
 
         let mut led = HashMap::new();
         for data in profile_info.leds {
@@ -151,6 +156,7 @@ impl Profile {
             fans: fan,
             leds: led,
             performance_profile,
+            power,
         }
     }
 

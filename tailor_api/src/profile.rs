@@ -1,10 +1,20 @@
-use crate::LedControllerMode;
+use crate::{CpuProfile, LedControllerMode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ProfileInfo {
     pub fans: Vec<String>,
     pub leds: Vec<LedProfile>,
     pub performance_profile: Option<String>,
+    /// CPU power limits in W, in the order of the limits reported by the device.
+    /// Left unchanged if `None`.
+    pub tdp: Option<Vec<i32>>,
+    /// Left unchanged if `None`.
+    pub cpu: Option<CpuProfile>,
+    /// Offset of the configurable GPU power limit (cTGP) in W.
+    /// Left unchanged if `None`.
+    pub ctgp_offset: Option<u8>,
+    /// Left unchanged if `None`.
+    pub charging_profile: Option<String>,
 }
 
 impl Default for ProfileInfo {
@@ -13,6 +23,10 @@ impl Default for ProfileInfo {
             fans: vec!["default".to_owned()],
             leds: Default::default(),
             performance_profile: Default::default(),
+            tdp: Default::default(),
+            cpu: Default::default(),
+            ctgp_offset: Default::default(),
+            charging_profile: Default::default(),
         }
     }
 }

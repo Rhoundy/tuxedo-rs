@@ -2,6 +2,7 @@ mod dbus;
 mod fancontrol;
 pub mod led;
 mod performance;
+mod power;
 mod profiles;
 pub mod shutdown;
 mod suspend;
@@ -12,7 +13,7 @@ use std::{
     sync::{atomic::AtomicU8, Arc},
 };
 
-use dbus::{FanInterface, PerformanceInterface, ProfileInterface};
+use dbus::{FanInterface, PerformanceInterface, PowerInterface, ProfileInterface};
 use profiles::Profile;
 use tailor_api::{ColorProfile, LedControllerMode};
 use tuxedo_ioctl::hal::IoInterface;
@@ -22,6 +23,7 @@ use crate::{
     fancontrol::FanRuntime,
     led::{LedRuntime, LedRuntimeData},
     performance::PerformanceProfileRuntime,
+    power::PowerRuntime,
     profiles::SupportedFeatures,
 };
 
@@ -66,7 +68,7 @@ async fn start_runtime() {
     Profile::init_if_necessary(SupportedFeatures { mode });
     let profile = Profile::load();
 
-    let (device, _webcam, _tdp) = match IoInterface::new() {
+    let (device, _webcam, tdp) = match IoInterface::new() {
         Ok(interface) => {
             let IoInterface {
                 device,
@@ -144,10 +146,13 @@ async fn start_runtime() {
         None => (None, None),
     };
 
+    let (power_handle, power_runtime) = PowerRuntime::new(tdp, profile.power).await;
+
     let profile_interface = ProfileInterface {
         led_handles: led_handles.clone(),
         fan_handles: fan_handles.clone(),
         performance_profile_handle: performance_profile_handle.clone(),
+        power_handle: power_handle.clone(),
     };
 
     let led_interface = LedInterface {
@@ -162,6 +167,10 @@ async fn start_runtime() {
         handler: performance_profile_handle,
     };
 
+    let power_interface = PowerInterface {
+        handle: power_handle,
+    };
+
     tracing::debug!("Connecting to DBUS as {DBUS_NAME}");
     let _conn = zbus::connection::Builder::system()
         .unwrap()
@@ -174,6 +183,8 @@ async fn start_runtime() {
         .serve_at(DBUS_PATH, profile_interface)
         .unwrap()
         .serve_at(DBUS_PATH, performance_profile_interface)
+        .unwrap()
+        .serve_at(DBUS_PATH, power_interface)
         .unwrap()
         .build()
         .await
@@ -196,6 +207,9 @@ async fn start_runtime() {
         tracing::debug!("Starting performance profile runtime");
         tokio_uring::spawn(performance_profile_runtime.run());
     }
+
+    tracing::debug!("Starting power runtime");
+    tokio_uring::spawn(power_runtime.run());
 
     tracing::info!("Tailord started");
     tokio::select! {

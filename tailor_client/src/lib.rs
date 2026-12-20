@@ -4,7 +4,7 @@ mod dbus;
 mod error;
 
 pub use error::ClientError;
-use tailor_api::{Color, ColorProfile, FanProfilePoint, LedDeviceInfo, ProfileInfo};
+use tailor_api::{Color, ColorProfile, FanProfilePoint, LedDeviceInfo, PowerInfo, ProfileInfo};
 use zbus::Connection;
 
 pub type ClientResult<T> = Result<T, ClientError>;
@@ -15,6 +15,7 @@ pub struct TailorConnection<'a> {
     led: dbus::LedProxy<'a>,
     fan: dbus::FanProxy<'a>,
     performance: dbus::PerformanceProxy<'a>,
+    power: dbus::PowerProxy<'a>,
 }
 
 impl<'a> TailorConnection<'a> {
@@ -25,12 +26,14 @@ impl<'a> TailorConnection<'a> {
         let keyboard = dbus::LedProxy::new(&connection).await?;
         let fan = dbus::FanProxy::new(&connection).await?;
         let performance = dbus::PerformanceProxy::new(&connection).await?;
+        let power = dbus::PowerProxy::new(&connection).await?;
 
         Ok(Self {
             profiles,
             led: keyboard,
             fan,
             performance,
+            power,
         })
     }
 }
@@ -171,5 +174,13 @@ impl<'a> TailorConnection<'a> {
     /// Read the list of supported performance profiles.
     pub async fn list_performance_profiles(&self) -> ClientResult<Vec<String>> {
         Ok(self.performance.list_profiles().await?)
+    }
+}
+
+impl<'a> TailorConnection<'a> {
+    /// Read the current power settings and their limits.
+    pub async fn get_power_info(&self) -> ClientResult<PowerInfo> {
+        let data = self.power.get_info().await?;
+        Ok(serde_json::from_str(&data)?)
     }
 }

@@ -1,6 +1,6 @@
 use futures_lite::StreamExt;
 use once_cell::sync::Lazy;
-use tokio::sync::broadcast;
+use tokio::sync::broadcast::{self, error::RecvError};
 use zbus::{proxy, Connection};
 
 use std::{future::pending, time::Duration};
@@ -69,7 +69,9 @@ pub async fn process_suspend(receiver: &mut broadcast::Receiver<bool>) {
                 tracing::warn!("Wake up message without suspend.");
             }
         }
-        Err(_) => {
+        // The suspend message was already replaced by the wake-up message.
+        Err(RecvError::Lagged(_)) => wait_for_wake_up(receiver).await,
+        Err(RecvError::Closed) => {
             tracing::warn!("Stop listening for suspend messages");
             pending::<()>().await;
         }

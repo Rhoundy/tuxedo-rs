@@ -15,6 +15,9 @@ pub(crate) enum Command {
         #[command(subcommand)]
         profile_cmd: ProfileCommand,
     },
+
+    /// Show the current power settings and their limits
+    Power,
 }
 
 #[derive(Subcommand, Debug, Clone)]

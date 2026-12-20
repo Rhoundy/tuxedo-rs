@@ -5,6 +5,7 @@ use crate::{
     fancontrol::FanRuntimeHandle,
     led::LedRuntimeHandle,
     performance::PerformanceProfileRuntimeHandle,
+    power::PowerRuntimeHandle,
     profiles::{Profile, PROFILE_DIR},
     util,
 };
@@ -13,6 +14,7 @@ pub struct ProfileInterface {
     pub fan_handles: Vec<FanRuntimeHandle>,
     pub led_handles: Vec<LedRuntimeHandle>,
     pub performance_profile_handle: Option<PerformanceProfileRuntimeHandle>,
+    pub power_handle: PowerRuntimeHandle,
 }
 
 #[interface(name = "com.tux.Tailor.Profiles")]
@@ -80,6 +82,7 @@ impl ProfileInterface {
             fans,
             leds,
             performance_profile,
+            power,
         } = Profile::load();
 
         for (idx, fan_handle) in self.fan_handles.iter().enumerate() {
@@ -113,6 +116,12 @@ impl ProfileInterface {
                 perf_handle.set_active_performance_profile(&performance_profile.to_string());
             }
         }
+
+        self.power_handle
+            .profile_sender
+            .send(power)
+            .await
+            .map_err(|err| fdo::Error::Failed(err.to_string()))?;
 
         Ok(())
     }

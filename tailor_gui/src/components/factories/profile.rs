@@ -238,6 +238,8 @@ impl FactoryComponent for Profile {
                     leds,
                     fans,
                     performance_profile,
+                    // Keep the settings that can't be edited here.
+                    ..self.info.clone()
                 };
 
                 let profile = self.info.clone();
