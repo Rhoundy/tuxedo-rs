@@ -1,9 +1,13 @@
+mod aquaris;
 mod color;
 mod fan;
 mod led;
 mod power;
 mod profile;
 
+pub use aquaris::{
+    AquarisInfo, AquarisLed, AquarisLedMode, AquarisSettings, AquarisState, PumpVoltage,
+};
 pub use color::{Color, ColorPoint, ColorProfile, ColorTransition};
 pub use fan::FanProfilePoint;
 pub use led::{LedControllerMode, LedDeviceInfo};

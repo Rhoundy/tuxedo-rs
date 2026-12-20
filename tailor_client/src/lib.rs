@@ -5,7 +5,8 @@ mod error;
 
 pub use error::ClientError;
 use tailor_api::{
-    AutoProfiles, Color, ColorProfile, FanProfilePoint, LedDeviceInfo, PowerInfo, ProfileInfo,
+    AquarisInfo, AquarisSettings, AutoProfiles, Color, ColorProfile, FanProfilePoint,
+    LedDeviceInfo, PowerInfo, ProfileInfo,
 };
 use zbus::Connection;
 
@@ -18,6 +19,7 @@ pub struct TailorConnection<'a> {
     fan: dbus::FanProxy<'a>,
     performance: dbus::PerformanceProxy<'a>,
     power: dbus::PowerProxy<'a>,
+    aquaris: dbus::AquarisProxy<'a>,
 }
 
 impl<'a> TailorConnection<'a> {
@@ -29,6 +31,7 @@ impl<'a> TailorConnection<'a> {
         let fan = dbus::FanProxy::new(&connection).await?;
         let performance = dbus::PerformanceProxy::new(&connection).await?;
         let power = dbus::PowerProxy::new(&connection).await?;
+        let aquaris = dbus::AquarisProxy::new(&connection).await?;
 
         Ok(Self {
             profiles,
@@ -36,6 +39,7 @@ impl<'a> TailorConnection<'a> {
             fan,
             performance,
             power,
+            aquaris,
         })
     }
 }
@@ -197,5 +201,31 @@ impl<'a> TailorConnection<'a> {
     pub async fn get_power_info(&self) -> ClientResult<PowerInfo> {
         let data = self.power.get_info().await?;
         Ok(serde_json::from_str(&data)?)
+    }
+}
+
+impl<'a> TailorConnection<'a> {
+    /// Search for the Aquaris, connect to it and apply the settings.
+    /// This starts the pump (unless it's turned off), so the water tubes must be plugged in.
+    /// If the connection is lost, tailord reconnects until [`Self::disconnect_aquaris`] is called.
+    pub async fn connect_aquaris(&self) -> ClientResult<()> {
+        Ok(self.aquaris.connect().await?)
+    }
+
+    /// Reset the Aquaris and disconnect from it.
+    pub async fn disconnect_aquaris(&self) -> ClientResult<()> {
+        Ok(self.aquaris.disconnect().await?)
+    }
+
+    /// Read the connection state and the settings of the Aquaris.
+    pub async fn get_aquaris_info(&self) -> ClientResult<AquarisInfo> {
+        let data = self.aquaris.get_info().await?;
+        Ok(serde_json::from_str(&data)?)
+    }
+
+    /// Save the settings of the Aquaris and apply them if it's connected.
+    pub async fn set_aquaris_settings(&self, settings: &AquarisSettings) -> ClientResult<()> {
+        let value = serde_json::to_string(settings)?;
+        Ok(self.aquaris.set_settings(&value).await?)
     }
 }

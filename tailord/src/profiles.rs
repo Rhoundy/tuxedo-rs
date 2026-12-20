@@ -15,7 +15,7 @@ pub const PROFILE_DIR: &str = "/etc/tailord/profiles/";
 pub const KEYBOARD_DIR: &str = "/etc/tailord/keyboard/";
 pub const FAN_DIR: &str = "/etc/tailord/fan/";
 pub const ACTIVE_PROFILE_PATH: &str = "/etc/tailord/active_profile.json";
-const CONFIG_DIR: &str = "/etc/tailord/";
+pub const CONFIG_DIR: &str = "/etc/tailord/";
 const AUTO_PROFILES_NAME: &str = "auto_profiles";
 
 fn init_paths() {

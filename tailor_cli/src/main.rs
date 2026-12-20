@@ -1,3 +1,4 @@
+mod aquaris;
 mod cli;
 mod power;
 mod profile;
@@ -13,6 +14,7 @@ async fn main() -> Result<()> {
     match args.command {
         Some(Command::Profile { profile_cmd }) => profile::handle(profile_cmd).await?,
         Some(Command::Power) => power::handle().await?,
+        Some(Command::Aquaris { aquaris_cmd }) => aquaris::handle(aquaris_cmd).await?,
         None => {}
     }
     Ok(())

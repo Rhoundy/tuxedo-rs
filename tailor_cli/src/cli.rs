@@ -18,6 +18,12 @@ pub(crate) enum Command {
 
     /// Show the current power settings and their limits
     Power,
+
+    /// Show the state of the TUXEDO Aquaris or control it
+    Aquaris {
+        #[command(subcommand)]
+        aquaris_cmd: Option<AquarisCommand>,
+    },
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -57,4 +63,63 @@ pub(crate) enum ProfileCommand {
         #[arg(long, short)]
         notify: bool,
     },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub(crate) enum AquarisCommand {
+    /// Connect to the Aquaris and apply the settings.
+    /// This starts the pump, so plug in the water tubes first!
+    Connect,
+
+    /// Turn the Aquaris off and disconnect from it
+    Disconnect,
+
+    /// Change the settings. Settings that aren't given stay unchanged
+    Set {
+        /// Fan speed in percent
+        #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100), conflicts_with = "fan_off")]
+        fan: Option<u8>,
+
+        /// Turn the fan off
+        #[arg(long)]
+        fan_off: bool,
+
+        /// Pump voltage in V, which sets the pump speed
+        #[arg(long, value_enum, conflicts_with = "pump_off")]
+        pump: Option<Voltage>,
+
+        /// Turn the pump off
+        #[arg(long)]
+        pump_off: bool,
+
+        /// LED color as hexadecimal RRGGBB value
+        #[arg(long, conflicts_with = "led_off")]
+        led: Option<String>,
+
+        /// LED effect
+        #[arg(long, value_enum, conflicts_with = "led_off")]
+        led_mode: Option<LedMode>,
+
+        /// Turn the LEDs off
+        #[arg(long)]
+        led_off: bool,
+    },
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+pub(crate) enum Voltage {
+    #[value(name = "7")]
+    V7,
+    #[value(name = "8")]
+    V8,
+}
+
+#[derive(clap::ValueEnum, Debug, Clone, Copy)]
+pub(crate) enum LedMode {
+    Static,
+    Breathe,
+    /// Cycle through all colors
+    Colorful,
+    /// Cycle through all colors while breathing
+    BreatheColor,
 }

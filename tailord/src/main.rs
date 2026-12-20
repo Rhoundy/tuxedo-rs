@@ -1,3 +1,4 @@
+mod aquaris;
 mod dbus;
 mod fancontrol;
 pub mod led;
@@ -14,13 +15,16 @@ use std::{
     sync::{atomic::AtomicU8, Arc},
 };
 
-use dbus::{FanInterface, PerformanceInterface, PowerInterface, ProfileInterface};
+use dbus::{
+    AquarisInterface, FanInterface, PerformanceInterface, PowerInterface, ProfileInterface,
+};
 use profiles::Profile;
 use tailor_api::{ColorProfile, LedControllerMode};
 use tokio::sync::mpsc;
 use tuxedo_ioctl::hal::IoInterface;
 
 use crate::{
+    aquaris::AquarisRuntime,
     dbus::LedInterface,
     fancontrol::FanRuntime,
     led::{LedRuntime, LedRuntimeData},
@@ -177,6 +181,12 @@ async fn start_runtime() {
         handle: power_handle.clone(),
     };
 
+    let (aquaris_handle, aquaris_runtime) = AquarisRuntime::new();
+    let aquaris_command_sender = aquaris_handle.command_sender.clone();
+    let aquaris_interface = AquarisInterface {
+        handle: aquaris_handle,
+    };
+
     tracing::debug!("Connecting to DBUS as {DBUS_NAME}");
     // Keep this connection until the end, otherwise the D-Bus interfaces disappear.
     let connection = zbus::connection::Builder::system()
@@ -192,6 +202,8 @@ async fn start_runtime() {
         .serve_at(DBUS_PATH, performance_profile_interface)
         .unwrap()
         .serve_at(DBUS_PATH, power_interface)
+        .unwrap()
+        .serve_at(DBUS_PATH, aquaris_interface)
         .unwrap()
         .build()
         .await
@@ -223,6 +235,9 @@ async fn start_runtime() {
         PowerSourceRuntime::new(connection.clone(), power_handle, auto_profiles_receiver);
     tokio_uring::spawn(power_source_runtime.run());
 
+    tracing::debug!("Starting Aquaris runtime");
+    tokio_uring::spawn(aquaris_runtime.run(connection.clone()));
+
     tracing::info!("Tailord started");
     tokio::select! {
         _ = pending() => {
@@ -230,9 +245,10 @@ async fn start_runtime() {
         }
         _ = shutdown_receiver.recv() => {
             tracing::info!("Shutting down, bye!");
+            aquaris::shutdown(&aquaris_command_sender).await;
             // Hand fan control back to the firmware, otherwise the fans keep
             // running at the last speed set by tailord. The runtime is
-            // single-threaded and there is no await before the abort, so no
+            // single-threaded and there is no await between this and the abort, so no
             // fan runtime can set a speed afterwards.
             if let Some(device) = &device {
                 if let Err(err) = device.set_fans_auto() {
