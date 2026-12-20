@@ -131,22 +131,20 @@ impl HardwareDevice for UniwillHardware {
 
     #[tracing::instrument(level = "trace", skip(self))]
     fn get_fan_temperature(&self, fan: u8) -> IoctlResult<u8> {
-        // Strip the ? operator to prevent hard crashes
-        let temp_result = match fan {
-            0 => read::uw::fan_temp_0(&self.file),
-            1 => read::uw::fan_temp_1(&self.file),
+        let temp = match fan {
+            0 => read::uw::fan_temp_0(&self.file)?,
+            // FALLBACK: If Fan 1 is sleeping or dead (<=0), mirror the CPU temp
+            1 => match read::uw::fan_temp_1(&self.file) {
+                Ok(temp) if temp > 0 => temp,
+                _ => read::uw::fan_temp_0(&self.file)?,
+            },
             _ => return Err(IoctlError::DevNotAvailable),
         };
 
-        let mut temp = temp_result.unwrap_or(0);
-
-        // FALLBACK: If Fan 1 is sleeping or dead (<=0), mirror the CPU temp
-        if fan == 1 && temp <= 0 {
-            temp = read::uw::fan_temp_0(&self.file).unwrap_or(0);
-        }
-
+        // Don't report an invalid value as a low temperature,
+        // otherwise the fans would slow down while the CPU might be hot.
         if temp <= 0 {
-            Ok(0) // Return a safe 0 instead of crashing the daemon
+            Err(IoctlError::NotAvailable)
         } else {
             tracing::trace!("Fan {fan} temperature is {temp} C");
             Ok(temp as u8)
@@ -291,5 +289,22 @@ impl TdpDevice for UniwillHardware {
             2 => read::uw::tdp_2(&self.file),
             _ => Err(IoctlError::DevNotAvailable),
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn failed_temperature_reading_is_an_error() {
+        // All ioctls fail on this file.
+        let device = UniwillHardware {
+            file: std::fs::File::open("/dev/null").unwrap(),
+            num_of_fans: 2,
+        };
+
+        assert!(device.get_fan_temperature(0).is_err());
+        assert!(device.get_fan_temperature(1).is_err());
     }
 }

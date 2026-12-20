@@ -33,6 +33,9 @@ fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
+        // Reporting a failed write panics if stderr is closed, which would
+        // stop the fan control and prevent a clean shutdown.
+        .log_internal_errors(false)
         .without_time()
         .init();
 
@@ -120,7 +123,7 @@ async fn start_runtime() {
         led_runtimes.push(runtime);
     }
 
-    let (performance_profile_handle, performance_profile_runtime) = match device {
+    let (performance_profile_handle, performance_profile_runtime) = match device.clone() {
         Some(device) => {
             if let Ok(default_performance_profile) = device.get_default_odm_performance_profile() {
                 let (handle, runtime) = PerformanceProfileRuntime::new(
@@ -196,6 +199,15 @@ async fn start_runtime() {
         }
         _ = shutdown_receiver.recv() => {
             tracing::info!("Shutting down, bye!");
+            // Hand fan control back to the firmware, otherwise the fans keep
+            // running at the last speed set by tailord. The runtime is
+            // single-threaded and there is no await before the abort, so no
+            // fan runtime can set a speed afterwards.
+            if let Some(device) = &device {
+                if let Err(err) = device.set_fans_auto() {
+                    tracing::error!("Failed to set fans to automatic mode: `{err}`");
+                }
+            }
             std::process::abort()
         }
     }

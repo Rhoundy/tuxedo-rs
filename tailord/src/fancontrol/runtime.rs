@@ -37,7 +37,12 @@ impl FanRuntimeData {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {},
                 _ = process_suspend(&mut self.suspend_receiver) => {
-                    self.fan_speed = self.io.get_fan_speed_percent(0).unwrap();
+                    match self.io.get_fan_speed_percent(self.fan_idx) {
+                        Ok(speed) => self.fan_speed = speed,
+                        Err(err) => tracing::error!("Failed reading the current fan speed: `{err}`"),
+                    }
+                    // The firmware might have changed the fan speed during suspend.
+                    self.last_update = None;
                 }
             }
         }
