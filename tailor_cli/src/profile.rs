@@ -1,5 +1,6 @@
 use colored::Colorize;
 use eyre::Result;
+use tailor_api::AutoProfiles;
 use tailor_client::TailorConnection;
 
 use crate::cli::ProfileCommand;
@@ -23,6 +24,25 @@ pub(crate) async fn handle(cmd: ProfileCommand) -> Result<()> {
         ProfileCommand::Set { name } => {
             connection.set_active_global_profile_name(&name).await?;
             connection.reload().await?;
+        }
+        ProfileCommand::Auto { ac, battery, off } => {
+            if off {
+                connection
+                    .set_auto_profiles(&AutoProfiles::default())
+                    .await?;
+            } else if ac.is_some() || battery.is_some() {
+                let current = connection.get_auto_profiles().await?;
+                connection
+                    .set_auto_profiles(&AutoProfiles {
+                        ac: ac.or(current.ac),
+                        battery: battery.or(current.battery),
+                    })
+                    .await?;
+            }
+
+            let AutoProfiles { ac, battery } = connection.get_auto_profiles().await?;
+            println!("AC: {}", ac.as_deref().unwrap_or("-"));
+            println!("Battery: {}", battery.as_deref().unwrap_or("-"));
         }
         ProfileCommand::Cycle { verbose, notify } => {
             let active_profile = connection.get_active_global_profile_name().await?;

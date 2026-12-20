@@ -20,6 +20,12 @@ pub trait Profiles {
 
     async fn get_active_profile_name(&self) -> fdo::Result<String>;
 
+    /// Read the profiles that are activated automatically if the power source changes.
+    async fn get_auto_profiles(&self) -> fdo::Result<String>;
+
+    /// Set the profiles that are activated automatically if the power source changes.
+    async fn set_auto_profiles(&self, value: &str) -> fdo::Result<()>;
+
     async fn get_number_of_fans(&self) -> fdo::Result<u8>;
 
     async fn get_led_devices(&self) -> fdo::Result<String>;

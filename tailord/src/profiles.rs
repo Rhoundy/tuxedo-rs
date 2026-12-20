@@ -3,7 +3,9 @@ use std::{collections::HashMap, path::Component, path::Path};
 use crate::{
     fancontrol::profile::FanProfile, performance::PerformanceProfile, power::PowerProfile,
 };
-use tailor_api::{ColorProfile, LedControllerMode, LedDeviceInfo, LedProfile, ProfileInfo};
+use tailor_api::{
+    AutoProfiles, ColorProfile, LedControllerMode, LedDeviceInfo, LedProfile, ProfileInfo,
+};
 use zbus::fdo;
 
 use super::util;
@@ -13,6 +15,8 @@ pub const PROFILE_DIR: &str = "/etc/tailord/profiles/";
 pub const KEYBOARD_DIR: &str = "/etc/tailord/keyboard/";
 pub const FAN_DIR: &str = "/etc/tailord/fan/";
 pub const ACTIVE_PROFILE_PATH: &str = "/etc/tailord/active_profile.json";
+const CONFIG_DIR: &str = "/etc/tailord/";
+const AUTO_PROFILES_NAME: &str = "auto_profiles";
 
 fn init_paths() {
     [PROFILE_DIR, KEYBOARD_DIR, FAN_DIR]
@@ -188,6 +192,19 @@ impl Profile {
         Err(fdo::Error::InvalidFileContent(
             "The active profile isn't set correctly".to_string(),
         ))
+    }
+
+    pub fn get_auto_profiles() -> fdo::Result<AutoProfiles> {
+        match std::fs::read(util::normalize_json_path(CONFIG_DIR, AUTO_PROFILES_NAME)?) {
+            Ok(data) => serde_json::from_slice(&data)
+                .map_err(|err| fdo::Error::InvalidFileContent(err.to_string())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(AutoProfiles::default()),
+            Err(err) => Err(fdo::Error::IOError(err.to_string())),
+        }
+    }
+
+    pub async fn set_auto_profiles(auto_profiles: &AutoProfiles) -> fdo::Result<()> {
+        util::write_json(CONFIG_DIR, AUTO_PROFILES_NAME, auto_profiles).await
     }
 
     pub fn get_active_profile_info() -> fdo::Result<ProfileInfo> {

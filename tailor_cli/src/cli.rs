@@ -32,6 +32,21 @@ pub(crate) enum ProfileCommand {
         name: String,
     },
 
+    /// Show or set the profiles that are activated automatically
+    Auto {
+        /// The profile to activate when the charger is connected
+        #[arg(long)]
+        ac: Option<String>,
+
+        /// The profile to activate when running on battery
+        #[arg(long)]
+        battery: Option<String>,
+
+        /// Never activate a profile automatically
+        #[arg(long, conflicts_with_all = ["ac", "battery"])]
+        off: bool,
+    },
+
     /// Cycle profiles
     Cycle {
         // Print the new profile to stdout

@@ -4,7 +4,9 @@ mod dbus;
 mod error;
 
 pub use error::ClientError;
-use tailor_api::{Color, ColorProfile, FanProfilePoint, LedDeviceInfo, PowerInfo, ProfileInfo};
+use tailor_api::{
+    AutoProfiles, Color, ColorProfile, FanProfilePoint, LedDeviceInfo, PowerInfo, ProfileInfo,
+};
 use zbus::Connection;
 
 pub type ClientResult<T> = Result<T, ClientError>;
@@ -143,6 +145,19 @@ impl<'a> TailorConnection<'a> {
 
     pub async fn set_active_global_profile_name(&self, name: &str) -> ClientResult<()> {
         Ok(self.profiles.set_active_profile_name(name).await?)
+    }
+
+    /// Read the profiles that are activated automatically if the power source changes.
+    pub async fn get_auto_profiles(&self) -> ClientResult<AutoProfiles> {
+        let data = self.profiles.get_auto_profiles().await?;
+        Ok(serde_json::from_str(&data)?)
+    }
+
+    /// Set the profiles that are activated automatically if the power source changes.
+    /// The profile for the current power source is activated immediately.
+    pub async fn set_auto_profiles(&self, auto_profiles: &AutoProfiles) -> ClientResult<()> {
+        let value = serde_json::to_string(auto_profiles)?;
+        Ok(self.profiles.set_auto_profiles(&value).await?)
     }
 
     pub async fn get_number_of_fans(&self) -> ClientResult<u8> {

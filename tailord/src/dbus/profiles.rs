@@ -1,4 +1,5 @@
-use tailor_api::{ColorProfile, LedDeviceInfo, ProfileInfo};
+use tailor_api::{AutoProfiles, ColorProfile, LedDeviceInfo, ProfileInfo};
+use tokio::sync::mpsc;
 use zbus::{fdo, interface};
 
 use crate::{
@@ -15,6 +16,27 @@ pub struct ProfileInterface {
     pub led_handles: Vec<LedRuntimeHandle>,
     pub performance_profile_handle: Option<PerformanceProfileRuntimeHandle>,
     pub power_handle: PowerRuntimeHandle,
+    pub auto_profiles_sender: mpsc::Sender<()>,
+}
+
+impl ProfileInterface {
+    /// Replace or remove a profile that is activated automatically.
+    async fn replace_auto_profile(&self, from: &str, to: Option<&str>) -> fdo::Result<()> {
+        let mut auto_profiles = Profile::get_auto_profiles()?;
+        let mut changed = false;
+
+        for profile in [&mut auto_profiles.ac, &mut auto_profiles.battery] {
+            if profile.as_deref() == Some(from) {
+                *profile = to.map(str::to_owned);
+                changed = true;
+            }
+        }
+
+        if changed {
+            Profile::set_auto_profiles(&auto_profiles).await?;
+        }
+        Ok(())
+    }
 }
 
 #[interface(name = "com.tux.Tailor.Profiles")]
@@ -36,7 +58,8 @@ impl ProfileInterface {
     }
 
     async fn remove_profile(&self, name: &str) -> fdo::Result<()> {
-        util::remove_file(PROFILE_DIR, name).await
+        util::remove_file(PROFILE_DIR, name).await?;
+        self.replace_auto_profile(name, None).await
     }
 
     async fn rename_profile(&mut self, from: &str, to: &str) -> fdo::Result<Vec<String>> {
@@ -46,6 +69,7 @@ impl ProfileInterface {
             )))
         } else {
             util::move_file(PROFILE_DIR, from, to).await?;
+            self.replace_auto_profile(from, Some(to)).await?;
 
             if self.get_active_profile_name().await? == from {
                 self.set_active_profile_name(to).await?;
@@ -64,6 +88,36 @@ impl ProfileInterface {
         Profile::get_active_profile_name().await
     }
 
+    /// Read the profiles that are activated automatically if the power source changes.
+    async fn get_auto_profiles(&self) -> fdo::Result<String> {
+        serde_json::to_string(&Profile::get_auto_profiles()?)
+            .map_err(|err| fdo::Error::Failed(err.to_string()))
+    }
+
+    /// Set the profiles that are activated automatically if the power source changes.
+    /// The profile for the current power source is activated immediately.
+    async fn set_auto_profiles(&self, value: &str) -> fdo::Result<()> {
+        let auto_profiles: AutoProfiles =
+            serde_json::from_str(value).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+
+        let available_profiles = self.list_profiles().await?;
+        for profile in [&auto_profiles.ac, &auto_profiles.battery]
+            .into_iter()
+            .flatten()
+        {
+            if !available_profiles.contains(profile) {
+                return Err(fdo::Error::FileNotFound(format!(
+                    "Couldn't find profile `{profile}`"
+                )));
+            }
+        }
+
+        Profile::set_auto_profiles(&auto_profiles).await?;
+        // If the channel is full, there's already a pending update.
+        self.auto_profiles_sender.try_send(()).ok();
+        Ok(())
+    }
+
     async fn get_number_of_fans(&self) -> fdo::Result<u8> {
         Ok(self.fan_handles.len() as u8)
     }
@@ -77,7 +131,7 @@ impl ProfileInterface {
         Ok(serde_json::to_string(&devices).unwrap())
     }
 
-    async fn reload(&mut self) -> fdo::Result<()> {
+    pub async fn reload(&mut self) -> fdo::Result<()> {
         let Profile {
             fans,
             leds,

@@ -32,11 +32,14 @@ impl PowerProfile {
 pub struct PowerRuntimeHandle {
     pub profile_sender: mpsc::Sender<PowerProfile>,
     pub info_sender: mpsc::Sender<oneshot::Sender<PowerInfo>>,
+    /// Apply the settings of the current profile again.
+    pub reapply_sender: mpsc::Sender<()>,
 }
 
 pub struct PowerRuntime {
     profile_receiver: mpsc::Receiver<PowerProfile>,
     info_receiver: mpsc::Receiver<oneshot::Sender<PowerInfo>>,
+    reapply_receiver: mpsc::Receiver<()>,
     suspend_receiver: broadcast::Receiver<bool>,
     profile: PowerProfile,
     tdp: Option<Arc<dyn TdpDevice>>,
@@ -54,15 +57,18 @@ impl PowerRuntime {
     ) -> (PowerRuntimeHandle, PowerRuntime) {
         let (profile_sender, profile_receiver) = mpsc::channel(1);
         let (info_sender, info_receiver) = mpsc::channel(1);
+        let (reapply_sender, reapply_receiver) = mpsc::channel(1);
 
         (
             PowerRuntimeHandle {
                 profile_sender,
                 info_sender,
+                reapply_sender,
             },
             PowerRuntime {
                 profile_receiver,
                 info_receiver,
+                reapply_receiver,
                 suspend_receiver: get_suspend_receiver(),
                 profile,
                 tdp,
@@ -90,6 +96,7 @@ impl PowerRuntime {
                         break;
                     }
                 }
+                Some(()) = self.reapply_receiver.recv() => self.apply_profile().await,
                 info_sender = self.info_receiver.recv() => {
                     if let Some(info_sender) = info_sender {
                         // An error only means that nobody is interested anymore.

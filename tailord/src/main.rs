@@ -3,6 +3,7 @@ mod fancontrol;
 pub mod led;
 mod performance;
 mod power;
+mod power_source;
 mod profiles;
 pub mod shutdown;
 mod suspend;
@@ -16,6 +17,7 @@ use std::{
 use dbus::{FanInterface, PerformanceInterface, PowerInterface, ProfileInterface};
 use profiles::Profile;
 use tailor_api::{ColorProfile, LedControllerMode};
+use tokio::sync::mpsc;
 use tuxedo_ioctl::hal::IoInterface;
 
 use crate::{
@@ -24,6 +26,7 @@ use crate::{
     led::{LedRuntime, LedRuntimeData},
     performance::PerformanceProfileRuntime,
     power::PowerRuntime,
+    power_source::PowerSourceRuntime,
     profiles::SupportedFeatures,
 };
 
@@ -148,11 +151,14 @@ async fn start_runtime() {
 
     let (power_handle, power_runtime) = PowerRuntime::new(tdp, profile.power).await;
 
+    let (auto_profiles_sender, auto_profiles_receiver) = mpsc::channel(1);
+
     let profile_interface = ProfileInterface {
         led_handles: led_handles.clone(),
         fan_handles: fan_handles.clone(),
         performance_profile_handle: performance_profile_handle.clone(),
         power_handle: power_handle.clone(),
+        auto_profiles_sender,
     };
 
     let led_interface = LedInterface {
@@ -168,11 +174,12 @@ async fn start_runtime() {
     };
 
     let power_interface = PowerInterface {
-        handle: power_handle,
+        handle: power_handle.clone(),
     };
 
     tracing::debug!("Connecting to DBUS as {DBUS_NAME}");
-    let _conn = zbus::connection::Builder::system()
+    // Keep this connection until the end, otherwise the D-Bus interfaces disappear.
+    let connection = zbus::connection::Builder::system()
         .unwrap()
         .name(DBUS_NAME)
         .unwrap()
@@ -210,6 +217,11 @@ async fn start_runtime() {
 
     tracing::debug!("Starting power runtime");
     tokio_uring::spawn(power_runtime.run());
+
+    tracing::debug!("Starting power source runtime");
+    let power_source_runtime =
+        PowerSourceRuntime::new(connection.clone(), power_handle, auto_profiles_receiver);
+    tokio_uring::spawn(power_source_runtime.run());
 
     tracing::info!("Tailord started");
     tokio::select! {

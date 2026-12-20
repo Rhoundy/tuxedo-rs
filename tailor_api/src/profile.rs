@@ -39,3 +39,12 @@ pub struct LedProfile {
     #[serde(default)]
     pub mode: LedControllerMode,
 }
+
+/// Names of the profiles that are activated automatically if the power source changes.
+/// The active profile isn't changed if the value is `None`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AutoProfiles {
+    pub ac: Option<String>,
+    pub battery: Option<String>,
+}
