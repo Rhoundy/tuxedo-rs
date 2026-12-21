@@ -5,7 +5,7 @@ mod error;
 
 pub use error::ClientError;
 use tailor_api::{
-    AquarisInfo, AquarisSettings, AutoProfiles, Color, ColorProfile, FanProfilePoint,
+    AquarisInfo, AquarisSettings, AutoProfiles, Color, ColorProfile, FanInfo, FanProfilePoint,
     LedDeviceInfo, PowerInfo, ProfileInfo,
 };
 use zbus::Connection;
@@ -197,6 +197,12 @@ impl<'a> TailorConnection<'a> {
 }
 
 impl<'a> TailorConnection<'a> {
+    /// Read the current speed and temperature of all fans.
+    pub async fn get_fan_info(&self) -> ClientResult<Vec<FanInfo>> {
+        let data = self.fan.get_fan_info().await?;
+        Ok(serde_json::from_str(&data)?)
+    }
+
     /// Read the current power settings and their limits.
     pub async fn get_power_info(&self) -> ClientResult<PowerInfo> {
         let data = self.power.get_info().await?;

@@ -1,5 +1,8 @@
 use std::{
-    sync::{atomic::AtomicU8, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -22,9 +25,12 @@ const FAN_SPEED_REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 /// the last known temperature isn't trusted anymore.
 const MAX_TEMP_READ_FAILURES: u8 = 5;
 
-/// Used if the temperature is unknown.
+/// Used if no temperature is known.
 /// This is higher than any profile point, so the fans run at full speed.
 const FALLBACK_TEMP: u8 = u8::MAX;
+
+/// Shared temperature of a fan that can't be read.
+const UNKNOWN_TEMP: u8 = 0;
 
 #[derive(Clone)]
 pub struct FanRuntimeHandle {
@@ -48,6 +54,12 @@ pub struct FanRuntimeData {
     /// Target speeds of all fans, shared between the fan runtimes.
     /// Every fan runs at the highest of them.
     fan_targets: Arc<[AtomicU8]>,
+    /// Latest temperatures of all fans, shared between the fan runtimes.
+    /// A fan whose sensor can't be read uses the others, for example if the GPU sleeps.
+    fan_temps: Arc<[AtomicU8]>,
+    /// Set while a water cooler (Aquaris) is connected and pumping.
+    /// The fans may run slower at high temperatures then.
+    water_cooling: Arc<AtomicBool>,
     /// Device i/o interface.
     io: Arc<dyn HardwareDevice>,
     /// The configuration.
@@ -68,6 +80,8 @@ impl FanRuntime {
         io: Arc<dyn HardwareDevice>,
         profile: FanProfile,
         fan_targets: Arc<[AtomicU8]>,
+        fan_temps: Arc<[AtomicU8]>,
+        water_cooling: Arc<AtomicBool>,
     ) -> (FanRuntimeHandle, FanRuntime) {
         let fan_speed = io.get_fan_speed_percent(fan_idx).unwrap();
         let temp = io.get_fan_temperature(fan_idx).unwrap_or_else(|err| {
@@ -92,6 +106,8 @@ impl FanRuntime {
                     fan_speed,
                     last_update: None,
                     fan_targets,
+                    fan_temps,
+                    water_cooling,
                     io,
                     profile,
                     fan_idx,
@@ -150,20 +166,48 @@ impl FanRuntimeData {
     #[tracing::instrument(level = "trace", skip(self))]
     /// Adds entries to history ring buffer.
     fn update_temp(&mut self) -> u8 {
+        let shared_temp = &self.fan_temps[usize::from(self.fan_idx)];
         match self.io.get_fan_temperature(self.fan_idx) {
             Ok(temp) => {
+                if self.temp_read_failures >= MAX_TEMP_READ_FAILURES {
+                    tracing::info!("Fan {}: The temperature can be read again", self.fan_idx);
+                }
                 self.temp_read_failures = 0;
                 self.temp_history.update(temp);
+                shared_temp.store(temp, Ordering::Relaxed);
                 temp
             }
             Err(err) => {
-                tracing::error!("Failed reading the current temperature: `{err}`");
                 self.temp_read_failures = self.temp_read_failures.saturating_add(1);
-                if self.temp_read_failures < MAX_TEMP_READ_FAILURES {
-                    self.temp_history.get_latest()
-                } else {
-                    FALLBACK_TEMP
+                if self.temp_read_failures == 1 {
+                    tracing::error!("Failed reading the current temperature: `{err}`");
                 }
+                if self.temp_read_failures < MAX_TEMP_READ_FAILURES {
+                    return self.temp_history.get_latest();
+                }
+
+                // Use the hottest sensor of the other fans, and only run at full speed
+                // if no temperature is known at all.
+                shared_temp.store(UNKNOWN_TEMP, Ordering::Relaxed);
+                let other_temp = self
+                    .fan_temps
+                    .iter()
+                    .map(|temp| temp.load(Ordering::Relaxed))
+                    .filter(|temp| *temp != UNKNOWN_TEMP)
+                    .max();
+                if self.temp_read_failures == MAX_TEMP_READ_FAILURES {
+                    match other_temp {
+                        Some(_) => tracing::warn!(
+                            "Fan {}: Using the temperature of the other fans",
+                            self.fan_idx
+                        ),
+                        None => tracing::error!(
+                            "Fan {}: No temperature is known, running at full speed",
+                            self.fan_idx
+                        ),
+                    }
+                }
+                other_temp.unwrap_or(FALLBACK_TEMP)
             }
         }
     }
@@ -256,11 +300,26 @@ mod test {
     }
 
     fn test_runtime(temp: u8) -> (Arc<TestDevice>, FanRuntimeData) {
+        test_runtime_with(0, temp, Arc::new([AtomicU8::new(0)]))
+    }
+
+    fn test_runtime_with(
+        fan_idx: u8,
+        temp: u8,
+        fan_temps: Arc<[AtomicU8]>,
+    ) -> (Arc<TestDevice>, FanRuntimeData) {
         let device = Arc::new(TestDevice {
             temp: AtomicU8::new(temp),
         });
-        let fan_targets = Arc::new([AtomicU8::new(0)]);
-        let (_, runtime) = FanRuntime::new(0, device.clone(), FanProfile::default(), fan_targets);
+        let fan_targets: Arc<[AtomicU8]> = fan_temps.iter().map(|_| AtomicU8::new(0)).collect();
+        let (_, runtime) = FanRuntime::new(
+            fan_idx,
+            device.clone(),
+            FanProfile::default(),
+            fan_targets,
+            fan_temps,
+            Arc::new(AtomicBool::new(false)),
+        );
         (device, runtime.data)
     }
 
@@ -278,7 +337,8 @@ mod test {
         // Then run the fans at full speed.
         for _ in 0..300 {
             let temp = data.update_temp();
-            assert_eq!(data.profile.calc_target_fan_speed(temp), 100);
+            assert_eq!(data.profile.calc_target_fan_speed(temp, false), 100);
+            assert_eq!(data.profile.calc_target_fan_speed(temp, true), 100);
         }
 
         // Continue as usual as soon as the temperature can be read again.
@@ -289,10 +349,35 @@ mod test {
     }
 
     #[test]
+    fn test_failed_temperature_uses_other_fans() {
+        // The GPU fan can't read its temperature, the CPU fan reads 60°C.
+        let fan_temps: Arc<[AtomicU8]> = Arc::new([AtomicU8::new(60), AtomicU8::new(0)]);
+        let (device, mut data) = test_runtime_with(1, 0, fan_temps.clone());
+        for _ in 0..MAX_TEMP_READ_FAILURES {
+            data.update_temp();
+        }
+        assert_eq!(data.update_temp(), 60);
+
+        // The hottest of the other sensors is used.
+        fan_temps[0].store(70, Ordering::Relaxed);
+        assert_eq!(data.update_temp(), 70);
+
+        // Full speed if no temperature is known at all.
+        fan_temps[0].store(UNKNOWN_TEMP, Ordering::Relaxed);
+        assert_eq!(data.update_temp(), FALLBACK_TEMP);
+
+        // The own sensor is used again as soon as it works, and shared with the others.
+        device.temp.store(50, Ordering::Relaxed);
+        assert_eq!(data.update_temp(), 50);
+        assert_eq!(fan_temps[1].load(Ordering::Relaxed), 50);
+    }
+
+    #[test]
     fn test_failed_temperature_reading_at_startup() {
         let (device, mut data) = test_runtime(0);
         let temp = data.update_temp();
-        assert_eq!(data.profile.calc_target_fan_speed(temp), 100);
+        assert_eq!(data.profile.calc_target_fan_speed(temp, false), 100);
+        assert_eq!(data.profile.calc_target_fan_speed(temp, true), 100);
 
         device.temp.store(50, Ordering::Relaxed);
         assert_eq!(data.update_temp(), 50);

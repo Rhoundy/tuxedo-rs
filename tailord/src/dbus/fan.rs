@@ -1,4 +1,7 @@
-use tailor_api::{FanProfilePoint, ProfileInfo};
+use std::sync::Arc;
+
+use tailor_api::{FanInfo, FanProfilePoint, ProfileInfo};
+use tuxedo_ioctl::hal::traits::HardwareDevice;
 use zbus::{fdo, interface};
 
 use crate::{
@@ -9,6 +12,7 @@ use crate::{
 
 pub struct FanInterface {
     pub handles: Vec<FanRuntimeHandle>,
+    pub device: Option<Arc<dyn HardwareDevice>>,
 }
 
 #[interface(name = "com.tux.Tailor.Fan")]
@@ -79,6 +83,20 @@ impl FanInterface {
 
             self.list_profiles().await
         }
+    }
+
+    /// Read the current speed and temperature of all fans.
+    async fn get_fan_info(&self) -> fdo::Result<String> {
+        let info: Vec<FanInfo> = match &self.device {
+            Some(device) => (0..self.handles.len() as u8)
+                .map(|fan| FanInfo {
+                    speed: device.get_fan_speed_percent(fan).ok(),
+                    temperature: device.get_fan_temperature(fan).ok(),
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        serde_json::to_string(&info).map_err(|err| fdo::Error::Failed(err.to_string()))
     }
 
     async fn override_speed(&mut self, fan_idx: u8, speed: u8) -> fdo::Result<()> {

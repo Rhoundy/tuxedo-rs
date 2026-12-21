@@ -17,4 +17,7 @@ pub trait Fan {
     async fn rename_profile(&self, from: &str, to: &str) -> fdo::Result<Vec<String>>;
 
     async fn override_speed(&self, fan_idx: u8, speed: u8) -> fdo::Result<()>;
+
+    /// Read the current speed and temperature of all fans.
+    async fn get_fan_info(&self) -> fdo::Result<String>;
 }

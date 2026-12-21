@@ -13,7 +13,10 @@ impl FanRuntimeData {
 
             // Like TCC, run every fan at the highest target speed of all fans,
             // so all fans help when one side of the cooling system gets hot.
-            let own_target_fan_speed = self.profile.calc_target_fan_speed(current_temp);
+            let water_cooling = self.water_cooling.load(Ordering::Relaxed);
+            let own_target_fan_speed = self
+                .profile
+                .calc_target_fan_speed(current_temp, water_cooling);
             self.fan_targets[usize::from(self.fan_idx)]
                 .store(own_target_fan_speed, Ordering::Relaxed);
             let target_fan_speed = self

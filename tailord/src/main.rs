@@ -12,7 +12,10 @@ pub mod util;
 
 use std::{
     future::pending,
-    sync::{atomic::AtomicU8, Arc},
+    sync::{
+        atomic::{AtomicBool, AtomicU8},
+        Arc,
+    },
 };
 
 use dbus::{
@@ -92,19 +95,29 @@ async fn start_runtime() {
         }
     };
 
+    // Set by the Aquaris runtime while the water cooler is connected and pumping.
+    let water_cooling = Arc::new(AtomicBool::new(false));
+
     let mut fan_handles = Vec::new();
     let mut fan_runtimes = Vec::new();
     if let Some(device) = &device {
         let available_fans = device.get_number_fans();
         let fan_targets: Arc<[AtomicU8]> = (0..available_fans).map(|_| AtomicU8::new(0)).collect();
+        let fan_temps: Arc<[AtomicU8]> = (0..available_fans).map(|_| AtomicU8::new(0)).collect();
         for fan_idx in 0..available_fans {
             let profile = profile
                 .fans
                 .get(fan_idx as usize)
                 .cloned()
                 .unwrap_or_default();
-            let (handle, runtime) =
-                FanRuntime::new(fan_idx, device.clone(), profile, fan_targets.clone());
+            let (handle, runtime) = FanRuntime::new(
+                fan_idx,
+                device.clone(),
+                profile,
+                fan_targets.clone(),
+                fan_temps.clone(),
+                water_cooling.clone(),
+            );
 
             fan_handles.push(handle);
             fan_runtimes.push(runtime);
@@ -171,6 +184,7 @@ async fn start_runtime() {
 
     let fan_interface = FanInterface {
         handles: fan_handles,
+        device: device.clone(),
     };
 
     let performance_profile_interface = PerformanceInterface {
@@ -181,7 +195,7 @@ async fn start_runtime() {
         handle: power_handle.clone(),
     };
 
-    let (aquaris_handle, aquaris_runtime) = AquarisRuntime::new();
+    let (aquaris_handle, aquaris_runtime) = AquarisRuntime::new(water_cooling);
     let aquaris_command_sender = aquaris_handle.command_sender.clone();
     let aquaris_interface = AquarisInterface {
         handle: aquaris_handle,

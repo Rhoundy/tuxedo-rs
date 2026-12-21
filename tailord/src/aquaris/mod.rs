@@ -3,7 +3,15 @@
 mod bluez;
 mod protocol;
 
-use std::{collections::HashMap, future::pending, time::Duration};
+use std::{
+    collections::HashMap,
+    future::pending,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use futures_lite::StreamExt;
 use tailor_api::{AquarisSettings, AquarisState};
@@ -52,6 +60,8 @@ pub struct AquarisRuntime {
     link: Option<Link>,
     /// Set while trying to connect again after the connection was lost.
     reconnect: Option<Reconnect>,
+    /// Set while the Aquaris is connected and pumping, so the fans may run slower.
+    water_cooling: Arc<AtomicBool>,
 }
 
 struct Reconnect {
@@ -115,7 +125,7 @@ pub async fn shutdown(command_sender: &mpsc::Sender<AquarisCommand>) {
 }
 
 impl AquarisRuntime {
-    pub fn new() -> (AquarisRuntimeHandle, Self) {
+    pub fn new(water_cooling: Arc<AtomicBool>) -> (AquarisRuntimeHandle, Self) {
         let (command_sender, command_receiver) = mpsc::channel(4);
         let (settings_sender, settings_receiver) = watch::channel(load_settings());
         let (state_sender, state_receiver) = watch::channel(AquarisState::Disconnected);
@@ -131,6 +141,7 @@ impl AquarisRuntime {
             state_sender,
             link: None,
             reconnect: None,
+            water_cooling,
         };
         (handle, runtime)
     }
@@ -182,6 +193,7 @@ impl AquarisRuntime {
 
         tracing::info!("Connected to the Aquaris");
         self.link = Some(link);
+        self.set_water_cooling(settings.pump.is_some());
         self.state_sender.send_replace(AquarisState::Connected);
         Ok(())
     }
@@ -193,6 +205,8 @@ impl AquarisRuntime {
         let Some(link) = self.link.take() else {
             return Ok(());
         };
+        // Before the pump stops.
+        self.set_water_cooling(false);
         tracing::info!("Disconnecting from the Aquaris");
         if let Err(err) = link.write(&protocol::reset_frame()).await {
             tracing::warn!("Failed to reset the Aquaris: `{err}`");
@@ -206,15 +220,23 @@ impl AquarisRuntime {
     async fn apply_settings(&mut self) {
         let settings = self.settings_receiver.borrow_and_update().clone();
         if let Some(link) = &self.link {
+            // Before the pump stops.
+            if settings.pump.is_none() {
+                self.set_water_cooling(false);
+            }
             if let Err(err) = link.apply(&settings).await {
                 tracing::error!("Failed to apply the Aquaris settings: `{err}`");
                 self.link_lost().await;
+            } else {
+                self.set_water_cooling(settings.pump.is_some());
             }
         }
     }
 
     async fn link_lost(&mut self) {
         tracing::warn!("Lost the connection to the Aquaris");
+        // The pump might not be running anymore.
+        self.set_water_cooling(false);
         if let Some(link) = self.link.take() {
             // Don't leave a half-open connection behind.
             link.device.disconnect().await.ok();
@@ -224,6 +246,17 @@ impl AquarisRuntime {
             at: Instant::now() + RECONNECT_DELAY,
             attempts_left: RECONNECT_ATTEMPTS,
         });
+    }
+
+    /// The fans may run slower at high temperatures while the Aquaris pumps water.
+    fn set_water_cooling(&self, active: bool) {
+        if self.water_cooling.swap(active, Ordering::Relaxed) != active {
+            if active {
+                tracing::info!("Water cooling is active, using the lower minimum fan speeds");
+            } else {
+                tracing::info!("Water cooling is inactive, using the normal minimum fan speeds");
+            }
+        }
     }
 
     async fn reconnect(&mut self, connection: &Connection) {
