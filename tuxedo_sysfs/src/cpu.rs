@@ -108,7 +108,7 @@ impl CpuController {
         check_supported(governor, &self.get_available_governors().await?)?;
         for policy in &self.policies {
             let result = write_value(policy.join("scaling_governor"), governor.to_owned()).await;
-            skip_offline_cpu(result)?;
+            skip_offline_cpu_write(policy, result).await?;
         }
         Ok(())
     }
@@ -123,7 +123,8 @@ impl CpuController {
         )?;
         for policy in &self.policies {
             let path = policy.join("energy_performance_preference");
-            skip_offline_cpu(write_value(path, preference.to_owned()).await)?;
+            let result = write_value(path, preference.to_owned()).await;
+            skip_offline_cpu_write(policy, result).await?;
         }
         Ok(())
     }
@@ -166,13 +167,32 @@ impl CpuController {
 /// Linux error code of a busy resource.
 const EBUSY: i32 = 16;
 
-/// The settings of offline CPUs can't be read or changed (the kernel reports them as busy),
+/// The settings of offline CPUs can't be read (the kernel reports them as busy),
 /// so skip them instead of stopping at the first one. Returns `None` for an offline CPU.
 fn skip_offline_cpu<T>(result: Result<T, io::Error>) -> Result<Option<T>, io::Error> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(err) if err.raw_os_error() == Some(EBUSY) => Ok(None),
         Err(err) => Err(err),
+    }
+}
+
+/// Like [`skip_offline_cpu`] for changing a setting. A CPU can also report busy if it doesn't
+/// accept a value right now (like an energy performance preference with the performance
+/// governor), so only skip it if its settings can't be read either.
+async fn skip_offline_cpu_write(
+    policy: &Path,
+    result: Result<(), io::Error>,
+) -> Result<(), io::Error> {
+    match result {
+        Err(err) if err.raw_os_error() == Some(EBUSY) => {
+            let read = read_frequency(policy.join("cpuinfo_min_freq")).await;
+            match skip_offline_cpu(read) {
+                Ok(None) => Ok(()),
+                _ => Err(err),
+            }
+        }
+        result => result,
     }
 }
 
@@ -321,6 +341,20 @@ mod test {
         assert_eq!(skip_offline_cpu::<u32>(Err(busy)).unwrap(), None);
         let denied = io::Error::from(io::ErrorKind::PermissionDenied);
         assert!(skip_offline_cpu::<u32>(Err(denied)).is_err());
+    }
+
+    #[test]
+    fn test_busy_online_cpu_is_reported() {
+        let path = create_test_dir("busy_online_cpu");
+        tokio_uring::start(async {
+            // The settings of this CPU can be read, so it's online and rejected the value.
+            let policy = path.join("policy0");
+            let busy = io::Error::from_raw_os_error(EBUSY);
+            let result = skip_offline_cpu_write(&policy, Err(busy)).await;
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(EBUSY));
+            assert!(skip_offline_cpu_write(&policy, Ok(())).await.is_ok());
+        });
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

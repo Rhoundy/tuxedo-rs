@@ -1,7 +1,10 @@
-use std::{process::Command, sync::Arc, time::Duration};
+use std::{future::pending, process::Command, sync::Arc, time::Duration};
 
 use tailor_api::{ChargingInfo, CpuProfile, CtgpInfo, PowerInfo, ProfileInfo, TdpInfo};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::{
+    sync::{broadcast, mpsc, oneshot},
+    task::JoinHandle,
+};
 use tuxedo_ioctl::hal::{traits::TdpDevice, IoctlResult};
 use tuxedo_sysfs::{charging::ChargingProfile, cpu::CpuController, ctgp::CtgpOffset};
 
@@ -53,6 +56,9 @@ pub struct PowerRuntime {
     ctgp: Option<CtgpOffset>,
     /// Highest cTGP offset supported by the GPU, `None` if it's not known yet.
     max_ctgp_offset: Option<u8>,
+    /// nvidia-smi call that didn't answer in time. It's kept, so that only one runs at a time
+    /// and its answer isn't lost.
+    max_ctgp_read: Option<JoinHandle<Option<u8>>>,
     charging: Option<ChargingProfile>,
 }
 
@@ -81,6 +87,7 @@ impl PowerRuntime {
                 cpu: log_error("CPU settings", CpuController::new().await).flatten(),
                 ctgp: log_error("cTGP offset", CtgpOffset::new().await).flatten(),
                 max_ctgp_offset: None,
+                max_ctgp_read: None,
                 charging: log_error("charging profile", ChargingProfile::new().await).flatten(),
             },
         )
@@ -113,6 +120,14 @@ impl PowerRuntime {
                 }
                 // The firmware might have reset the settings during suspend.
                 _ = process_suspend(&mut self.suspend_receiver) => self.apply_profile().await,
+                // nvidia-smi answered late, the cTGP offset wasn't set without its answer.
+                max = finish_read(&mut self.max_ctgp_read) => {
+                    self.max_ctgp_read = None;
+                    self.max_ctgp_offset = max;
+                    if let Some(offset) = self.profile.ctgp_offset.filter(|offset| *offset > 0) {
+                        self.set_ctgp_offset(offset).await;
+                    }
+                }
             }
         }
         tracing::warn!("Stopping power runtime, the channel sender has probably dropped");
@@ -204,9 +219,14 @@ impl PowerRuntime {
         if self.max_ctgp_offset.is_none() {
             // This can take a while if the GPU is suspended, and nvidia-smi might not
             // answer at all if the driver has problems.
-            let read = tokio::task::spawn_blocking(read_max_ctgp_offset);
+            let read = self
+                .max_ctgp_read
+                .get_or_insert_with(|| tokio::task::spawn_blocking(read_max_ctgp_offset));
             match tokio::time::timeout(NVIDIA_SMI_TIMEOUT, read).await {
-                Ok(max) => self.max_ctgp_offset = max.ok().flatten(),
+                Ok(max) => {
+                    self.max_ctgp_read = None;
+                    self.max_ctgp_offset = max.ok().flatten();
+                }
                 Err(_) => tracing::warn!("nvidia-smi didn't answer in time"),
             }
         }
@@ -333,6 +353,14 @@ async fn set_cpu_profile(cpu: &CpuController, profile: &CpuProfile) {
 }
 
 /// The limit is only available through the NVIDIA driver.
+/// Wait for the nvidia-smi call that didn't answer in time, or forever if there is none.
+async fn finish_read(read: &mut Option<JoinHandle<Option<u8>>>) -> Option<u8> {
+    match read {
+        Some(read) => read.await.ok().flatten(),
+        None => pending().await,
+    }
+}
+
 fn read_max_ctgp_offset() -> Option<u8> {
     let output = NVIDIA_SMI.iter().find_map(|program| {
         let output = Command::new(program)

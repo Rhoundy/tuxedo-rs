@@ -142,8 +142,10 @@ mod tests {
     fn test_validate_settings() {
         assert!(AquarisSettings::default().validate().is_ok());
 
-        let mut settings = AquarisSettings::default();
-        settings.fan_speed = Some(101);
+        let settings = AquarisSettings {
+            fan_speed: Some(101),
+            ..Default::default()
+        };
         assert!(settings.validate().is_err());
     }
 }

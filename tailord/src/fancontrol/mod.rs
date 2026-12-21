@@ -7,7 +7,7 @@ use std::{
 };
 
 use tokio::sync::{broadcast, mpsc};
-use tuxedo_ioctl::hal::traits::HardwareDevice;
+use tuxedo_ioctl::hal::{traits::HardwareDevice, IoctlError};
 
 use crate::suspend::get_suspend_receiver;
 
@@ -186,19 +186,23 @@ impl FanRuntimeData {
                     return self.temp_history.get_latest();
                 }
 
-                // Use the hottest sensor of the other fans, and only run at full speed
-                // if no temperature is known at all.
+                // A sensor without a value (like the one of a sleeping GPU) uses the hottest
+                // sensor of the other fans. Run at full speed if reading failed, or if no
+                // temperature is known at all.
                 shared_temp.store(UNKNOWN_TEMP, Ordering::Relaxed);
-                let other_temp = self
-                    .fan_temps
-                    .iter()
-                    .map(|temp| temp.load(Ordering::Relaxed))
-                    .filter(|temp| *temp != UNKNOWN_TEMP)
-                    .max();
+                let other_temp = if matches!(err, IoctlError::DevNotAvailable) {
+                    self.fan_temps
+                        .iter()
+                        .map(|temp| temp.load(Ordering::Relaxed))
+                        .filter(|temp| *temp != UNKNOWN_TEMP)
+                        .max()
+                } else {
+                    None
+                };
                 if self.temp_read_failures == MAX_TEMP_READ_FAILURES {
                     match other_temp {
                         Some(_) => tracing::warn!(
-                            "Fan {}: Using the temperature of the other fans",
+                            "Fan {}: The sensor has no value, using the temperature of the other fans",
                             self.fan_idx
                         ),
                         None => tracing::error!(
@@ -236,7 +240,8 @@ mod test {
 
     use super::*;
 
-    /// Device with a configurable temperature. 0 is a failed reading.
+    /// Device with a configurable temperature. 0 is a failed reading,
+    /// 1 a sensor without a value (like the one of a sleeping GPU).
     #[derive(Debug)]
     struct TestDevice {
         temp: AtomicU8,
@@ -246,6 +251,7 @@ mod test {
         fn get_fan_temperature(&self, _fan: u8) -> IoctlResult<u8> {
             match self.temp.load(Ordering::Relaxed) {
                 0 => Err(io::Error::from(io::ErrorKind::NotFound).into()),
+                1 => Err(IoctlError::DevNotAvailable),
                 temp => Ok(temp),
             }
         }
@@ -349,10 +355,10 @@ mod test {
     }
 
     #[test]
-    fn test_failed_temperature_uses_other_fans() {
-        // The GPU fan can't read its temperature, the CPU fan reads 60°C.
+    fn test_missing_temperature_uses_other_fans() {
+        // The GPU fan's sensor has no value, the CPU fan reads 60°C.
         let fan_temps: Arc<[AtomicU8]> = Arc::new([AtomicU8::new(60), AtomicU8::new(0)]);
-        let (device, mut data) = test_runtime_with(1, 0, fan_temps.clone());
+        let (device, mut data) = test_runtime_with(1, 1, fan_temps.clone());
         for _ in 0..MAX_TEMP_READ_FAILURES {
             data.update_temp();
         }
@@ -370,6 +376,18 @@ mod test {
         device.temp.store(50, Ordering::Relaxed);
         assert_eq!(data.update_temp(), 50);
         assert_eq!(fan_temps[1].load(Ordering::Relaxed), 50);
+    }
+
+    #[test]
+    fn test_failed_temperature_runs_at_full_speed() {
+        // Reading the GPU fan's sensor fails. The CPU fan's 60°C don't say anything about
+        // the GPU, so run at full speed.
+        let fan_temps: Arc<[AtomicU8]> = Arc::new([AtomicU8::new(60), AtomicU8::new(0)]);
+        let (_device, mut data) = test_runtime_with(1, 0, fan_temps);
+        for _ in 0..MAX_TEMP_READ_FAILURES {
+            data.update_temp();
+        }
+        assert_eq!(data.update_temp(), FALLBACK_TEMP);
     }
 
     #[test]

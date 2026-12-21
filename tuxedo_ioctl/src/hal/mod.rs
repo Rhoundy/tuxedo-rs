@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use crate::{config::open_device_file, error::IoctlError, read};
+pub use crate::error::IoctlError;
+use crate::{config::open_device_file, read};
 
 use self::{
     clevo::ClevoHardware,

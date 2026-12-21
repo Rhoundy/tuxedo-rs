@@ -17,6 +17,11 @@ impl LedInterface {
         // Verify correctness of the file.
         let profile = serde_json::from_str::<ColorProfile>(value)
             .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+        if matches!(&profile, ColorProfile::Multiple(colors) if colors.is_empty()) {
+            return Err(fdo::Error::InvalidArgs(
+                "A color animation needs at least one color".to_owned(),
+            ));
+        }
         util::write_file(KEYBOARD_DIR, name, value.as_bytes()).await?;
 
         // Update the LEDs that use this profile in the active global profile.

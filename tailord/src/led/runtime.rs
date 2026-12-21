@@ -48,9 +48,13 @@ impl LedRuntimeData {
         match &self.profile {
             ColorProfile::None => pending().await,
             ColorProfile::Single(color) => {
-                self.controller.set_color(color).await.unwrap();
+                if let Err(err) = self.controller.set_color(color).await {
+                    tracing::error!("Failed setting keyboard colors: `{err}`");
+                }
                 pending().await
             }
+            // Nothing to show, and an empty animation would never wait.
+            ColorProfile::Multiple(colors) if colors.is_empty() => pending().await,
             ColorProfile::Multiple(colors) => {
                 let color_steps = calculate_color_animation_steps(colors);
                 self.run_color_animation(&color_steps, suspend_receiver)

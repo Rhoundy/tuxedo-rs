@@ -76,6 +76,12 @@ struct Link {
     connected_changes: PropertyStream<'static, bool>,
 }
 
+/// The Aquaris only cools while its pump and its fan run, so only then the fans
+/// of the laptop may use the lower minimum speeds of water cooling.
+fn cools(settings: &AquarisSettings) -> bool {
+    settings.pump.is_some() && settings.fan_speed.is_some_and(|speed| speed > 0)
+}
+
 pub fn load_settings() -> AquarisSettings {
     match try_load_settings() {
         Ok(Some(settings)) => settings,
@@ -193,7 +199,7 @@ impl AquarisRuntime {
 
         tracing::info!("Connected to the Aquaris");
         self.link = Some(link);
-        self.set_water_cooling(settings.pump.is_some());
+        self.set_water_cooling(cools(&settings));
         self.state_sender.send_replace(AquarisState::Connected);
         Ok(())
     }
@@ -220,15 +226,15 @@ impl AquarisRuntime {
     async fn apply_settings(&mut self) {
         let settings = self.settings_receiver.borrow_and_update().clone();
         if let Some(link) = &self.link {
-            // Before the pump stops.
-            if settings.pump.is_none() {
+            // Before the pump or the fan stops.
+            if !cools(&settings) {
                 self.set_water_cooling(false);
             }
             if let Err(err) = link.apply(&settings).await {
                 tracing::error!("Failed to apply the Aquaris settings: `{err}`");
                 self.link_lost().await;
             } else {
-                self.set_water_cooling(settings.pump.is_some());
+                self.set_water_cooling(cools(&settings));
             }
         }
     }
@@ -435,4 +441,33 @@ async fn find_uart_tx(
     GattCharacteristicProxy::new(connection, path)
         .await
         .map_err(|err| failed("Failed to access the Aquaris", err))
+}
+
+#[cfg(test)]
+mod tests {
+    use tailor_api::PumpVoltage;
+
+    use super::*;
+
+    #[test]
+    fn test_cools() {
+        let settings = AquarisSettings::default();
+        assert!(cools(&settings));
+        let pump_off = AquarisSettings {
+            pump: None,
+            ..settings.clone()
+        };
+        assert!(!cools(&pump_off));
+        let fan_off = AquarisSettings {
+            fan_speed: None,
+            ..settings.clone()
+        };
+        assert!(!cools(&fan_off));
+        let fan_zero = AquarisSettings {
+            fan_speed: Some(0),
+            pump: Some(PumpVoltage::V7),
+            ..settings
+        };
+        assert!(!cools(&fan_zero));
+    }
 }

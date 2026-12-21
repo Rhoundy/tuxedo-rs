@@ -80,7 +80,9 @@ impl PerformanceProfileRuntime {
         loop {
             if let Some(profile) = self.profile_receiver.recv().await {
                 tracing::info!("Loading performance profile {profile}");
-                self.io.set_odm_performance_profile(&profile).unwrap();
+                if let Err(err) = self.io.set_odm_performance_profile(&profile) {
+                    tracing::error!("Failed to set the performance profile: `{err}`");
+                }
             } else {
                 tracing::warn!(
                     "Stopping runtime, the performance profile channel sender has probably dropped"
