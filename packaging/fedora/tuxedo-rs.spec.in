@@ -1,0 +1,124 @@
+# Template for packaging/fedora/make-srpm.sh, which fills in the @...@ values.
+%global commit @COMMIT@
+%global shortcommit %(c=%{commit}; echo ${c:0:7})
+%global snapdate @DATE@
+# Rust binaries are built without separate debug information.
+%global debug_package %{nil}
+
+Name:           tuxedo-rs
+Version:        @VERSION@
+Release:        0.1.%{snapdate}git%{shortcommit}%{?dist}
+Summary:        Hardware control for TUXEDO laptops
+# tuxedo-rs is GPL-2.0-or-later. The bundled Rust crates use permissive licenses
+# such as MIT and Apache-2.0.
+License:        GPL-2.0-or-later
+URL:            https://github.com/AaronErhardt/tuxedo-rs
+Source0:        tuxedo-rs-%{version}.tar.gz
+# The Rust crates, so the build works offline
+Source1:        tuxedo-rs-%{version}-vendor.tar.xz
+
+BuildRequires:  cargo
+BuildRequires:  rust
+BuildRequires:  meson
+BuildRequires:  ninja-build
+BuildRequires:  gcc
+BuildRequires:  pkgconfig(gtk4)
+BuildRequires:  pkgconfig(libadwaita-1)
+BuildRequires:  pkgconfig(glib-2.0)
+BuildRequires:  gettext
+BuildRequires:  desktop-file-utils
+BuildRequires:  systemd-rpm-macros
+
+%description
+tuxedo-rs controls the hardware of TUXEDO laptops: fan curves, keyboard
+LEDs, power limits, CPU and GPU settings, charging profiles and the
+TUXEDO Aquaris water cooler.
+
+%package -n tailord
+Summary:        Hardware control service for TUXEDO laptops
+Recommends:     tuxedo-drivers
+%{?systemd_requires}
+
+%description -n tailord
+tailord is a system service that controls the fans, keyboard LEDs, power
+settings and the TUXEDO Aquaris of TUXEDO laptops. It includes the tailor
+command line tool.
+
+%package -n tailor-gui
+Summary:        Graphical settings for TUXEDO laptops
+Requires:       tailord = %{version}-%{release}
+
+%description -n tailor-gui
+Tailor is the graphical user interface for tailord.
+
+%prep
+%autosetup -n tuxedo-rs-%{version} -a 1
+mkdir -p .cargo
+cp cargo-vendor-config.toml .cargo/config.toml
+
+%build
+export CARGO_HOME=$PWD/.cargo-home
+export CARGO_NET_OFFLINE=true
+GEN_ARTIFACTS=$PWD/target/artifacts \
+    cargo build --release --locked --offline -p tailord -p tailor
+cd tailor_gui
+%meson -Dprofile=default
+%meson_build
+
+%install
+install -Dpm 0755 target/release/tailord %{buildroot}%{_bindir}/tailord
+install -Dpm 0755 target/release/tailor %{buildroot}%{_bindir}/tailor
+sed 's|@BIN@|%{_bindir}/tailord|' tailord/tailord.service.in > tailord.service
+install -Dpm 0644 tailord.service %{buildroot}%{_unitdir}/tailord.service
+install -Dpm 0644 tailord/com.tux.Tailor.conf \
+    %{buildroot}%{_datadir}/dbus-1/system.d/com.tux.Tailor.conf
+install -Dpm 0644 target/artifacts/tailor.1 %{buildroot}%{_mandir}/man1/tailor.1
+install -Dpm 0644 target/artifacts/tailor.bash \
+    %{buildroot}%{_datadir}/bash-completion/completions/tailor
+install -Dpm 0644 target/artifacts/_tailor %{buildroot}%{_datadir}/zsh/site-functions/_tailor
+install -Dpm 0644 target/artifacts/tailor.fish \
+    %{buildroot}%{_datadir}/fish/vendor_completions.d/tailor.fish
+
+cd tailor_gui
+%meson_install
+# Caches are created on the installed system.
+rm -f %{buildroot}%{_datadir}/glib-2.0/schemas/gschemas.compiled \
+      %{buildroot}%{_datadir}/icons/hicolor/icon-theme.cache \
+      %{buildroot}%{_datadir}/applications/mimeinfo.cache
+
+%check
+desktop-file-validate %{buildroot}%{_datadir}/applications/com.github.aaronerhardt.Tailor.desktop
+
+%post -n tailord
+%systemd_post tailord.service
+
+%preun -n tailord
+%systemd_preun tailord.service
+
+%postun -n tailord
+%systemd_postun_with_restart tailord.service
+
+%files -n tailord
+%license LICENSE
+%doc README.md
+%{_bindir}/tailord
+%{_bindir}/tailor
+%{_unitdir}/tailord.service
+%{_datadir}/dbus-1/system.d/com.tux.Tailor.conf
+%{_mandir}/man1/tailor.1*
+%{_datadir}/bash-completion/completions/tailor
+%{_datadir}/zsh/site-functions/_tailor
+%{_datadir}/fish/vendor_completions.d/tailor.fish
+
+%files -n tailor-gui
+%license LICENSE
+%{_bindir}/tailor_gui
+%{_datadir}/applications/com.github.aaronerhardt.Tailor.desktop
+%{_datadir}/glib-2.0/schemas/com.github.aaronerhardt.Tailor.gschema.xml
+%{_datadir}/icons/hicolor/*/apps/com.github.aaronerhardt.Tailor*.svg
+%{_datadir}/metainfo/com.github.aaronerhardt.Tailor.metainfo.xml
+%{_datadir}/tailor_gui/
+
+%changelog
+* @CHANGELOG_DATE@ tuxedo-rs packaging - @VERSION@-0.1.%{snapdate}git%{shortcommit}
+- Snapshot of the stellaris-support branch
