@@ -1,9 +1,10 @@
-use std::fmt::Write;
-
 use relm4::gtk::prelude::{ButtonExt, GridExt, GtkWindowExt, OrientableExt, WidgetExt};
 use relm4::{gtk, ComponentParts, ComponentSender, RelmWidgetExt, SimpleComponent};
+use tailor_api::LedControllerMode;
 
-use crate::state::hardware_capabilities;
+use super::keyboard::function_group;
+use super::profile_editor::{charging_profile_name, power_limit_label, pretty_name};
+use crate::state::{hardware_capabilities, HardwareCapabilities};
 use crate::templates;
 
 pub struct HardwareInfo;
@@ -35,36 +36,20 @@ impl SimpleComponent for HardwareInfo {
                     },
                 },
 
-                gtk::Grid {
-                    set_margin_all: 18,
-                    set_row_spacing: 12,
-                    set_column_spacing: 12,
-                    set_halign: gtk::Align::Center,
+                // GNOME can make the dialog smaller than the list, so it scrolls
+                // and the close button stays visible.
+                gtk::ScrolledWindow {
+                    set_hscrollbar_policy: gtk::PolicyType::Never,
+                    set_propagate_natural_width: true,
+                    set_propagate_natural_height: true,
                     set_vexpand: true,
 
-                    attach[0, 0, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: "Fans",
-                    },
-                    attach[1, 0, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: &info.num_of_fans.to_string(),
-                    },
-                    attach[0, 1, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: "LED devices",
-                    },
-                    attach[1, 1, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: &led_info,
-                    },
-                    attach[0, 2, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: "Performance profiles",
-                    },
-                    attach[1, 2, 1, 1] = &gtk::Label {
-                        set_halign: gtk::Align::Start,
-                        set_label: &performance_info,
+                    #[name = "grid"]
+                    gtk::Grid {
+                        set_margin_all: 18,
+                        set_row_spacing: 8,
+                        set_column_spacing: 24,
+                        set_halign: gtk::Align::Center,
                     },
                 },
 
@@ -95,36 +80,112 @@ impl SimpleComponent for HardwareInfo {
         _sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
         let model = HardwareInfo;
-
-        let info = hardware_capabilities().unwrap().clone();
-
-        let led_info: String = comma_list(info.led_devices.iter().map(|d| d.device_id()));
-        let performance_info = comma_list_optional(info.performance_profiles);
         let widgets = view_output!();
+
+        let info = hardware_capabilities().unwrap();
+        for (row, (name, value)) in hardware_rows(info).into_iter().enumerate() {
+            let name = gtk::Label::builder()
+                .label(name)
+                .halign(gtk::Align::Start)
+                .valign(gtk::Align::Start)
+                .css_classes(["dim-label"])
+                .build();
+            // Long values wrap, so the dialog keeps a normal width.
+            let value = gtk::Label::builder()
+                .label(value)
+                .halign(gtk::Align::Start)
+                .xalign(0.0)
+                .wrap(true)
+                .max_width_chars(40)
+                .build();
+            widgets.grid.attach(&name, 0, row as i32, 1, 1);
+            widgets.grid.attach(&value, 1, row as i32, 1, 1);
+        }
+
         ComponentParts { model, widgets }
     }
 }
 
-fn comma_list<I, S>(iter: I) -> String
-where
-    I: Iterator<Item = S>,
-    S: Into<String>,
-{
-    let value: String = iter.fold(String::new(), |mut out, string| {
-        write!(&mut out, ", {}", string.into()).unwrap();
-        out
-    });
-    value.trim_end_matches(", ").to_owned()
-}
+/// The rows of the dialog as (name, value).
+fn hardware_rows(info: &HardwareCapabilities) -> Vec<(String, String)> {
+    let mut rows = vec![("Fans".to_owned(), info.num_of_fans.to_string())];
 
-fn comma_list_optional<I, S>(iter: Option<I>) -> String
-where
-    I: IntoIterator<Item = S>,
-    S: Into<String>,
-{
-    if let Some(iter) = iter {
-        comma_list(iter.into_iter())
-    } else {
-        "Device not available".into()
+    // One row per LED group, like on the keyboard page: a keyboard with
+    // one LED per key has many LEDs that belong together.
+    let mut groups: Vec<(&str, &str, LedControllerMode, usize)> = Vec::new();
+    for device in &info.led_devices {
+        let function = function_group(&device.function);
+        match groups
+            .iter_mut()
+            .find(|group| group.0 == device.device_name && group.1 == function)
+        {
+            Some(group) => group.3 += 1,
+            None => groups.push((&device.device_name, function, device.mode, 1)),
+        }
     }
+    if groups.is_empty() {
+        rows.push(("Lights".to_owned(), "Not available".to_owned()));
+    }
+    for (_, function, mode, count) in groups {
+        let name = match function {
+            "kbd_backlight" => "Keyboard backlight".to_owned(),
+            "lightbar" => "Light bar".to_owned(),
+            function => pretty_name(function),
+        };
+        let mode = match mode {
+            LedControllerMode::Monochrome => "Single color",
+            _ => "RGB",
+        };
+        let value = if count > 1 {
+            format!("{mode}, {count} LEDs")
+        } else {
+            mode.to_owned()
+        };
+        rows.push((name, value));
+    }
+
+    let performance = match &info.performance_profiles {
+        Some(profiles) if !profiles.is_empty() => profiles.join(", "),
+        _ => "Not available".to_owned(),
+    };
+    rows.push(("Performance profiles".to_owned(), performance));
+
+    let power = &info.power;
+    for tdp in &power.tdp {
+        let (name, _) = power_limit_label(&tdp.name);
+        rows.push((name, format!("{}–{} W", tdp.min, tdp.max)));
+    }
+    if let Some(cpu) = &power.cpu {
+        rows.push((
+            "Processor frequency".to_owned(),
+            format!(
+                "{}–{} MHz",
+                cpu.min_frequency / 1000,
+                cpu.max_frequency / 1000
+            ),
+        ));
+        let governors: Vec<String> = cpu
+            .available_governors
+            .iter()
+            .map(|governor| pretty_name(governor))
+            .collect();
+        rows.push(("Governors".to_owned(), governors.join(", ")));
+    }
+    if let Some(ctgp) = &power.ctgp {
+        let value = match ctgp.max {
+            Some(max) => format!("Up to +{max} W"),
+            None => "Available, limit unknown".to_owned(),
+        };
+        rows.push(("Graphics power boost (cTGP)".to_owned(), value));
+    }
+    if let Some(charging) = &power.charging {
+        let profiles: Vec<String> = charging
+            .available
+            .iter()
+            .map(|profile| charging_profile_name(profile))
+            .collect();
+        rows.push(("Charging profiles".to_owned(), profiles.join(", ")));
+    }
+
+    rows
 }

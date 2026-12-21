@@ -62,7 +62,7 @@ export CARGO_NET_OFFLINE=true
 GEN_ARTIFACTS=$PWD/target/artifacts \
     cargo build --release --locked --offline -p tailord -p tailor
 cd tailor_gui
-%meson -Dprofile=default
+%meson -Dprofile=default -Dvcs_tag=%{shortcommit}
 %meson_build
 
 %install

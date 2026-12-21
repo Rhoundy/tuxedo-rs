@@ -1,12 +1,12 @@
 [Desktop Entry]
 Name=Tailor
-Comment=Write a GTK + Rust application
+Comment=Control the fans, lights and power settings of TUXEDO laptops
 Type=Application
 Exec=tailor_gui
 Terminal=false
-Categories=GNOME;GTK;
+Categories=GNOME;GTK;Settings;HardwareSettings;
 # Translators: Search terms to find this application. Do NOT translate or localize the semicolons! The list MUST also end with a semicolon!
-Keywords=Gnome;GTK;
+Keywords=TUXEDO;fan;keyboard;backlight;power;battery;Aquaris;
 # Translators: Do NOT translate or transliterate this text (this is an icon file name)!
 Icon=@icon@
 StartupNotify=true

@@ -8,3 +8,9 @@ option(
   value: 'default',
   description: 'The build profile for Tailor. One of "default" or "development".'
 )
+option(
+  'vcs_tag',
+  type: 'string',
+  value: '',
+  description: 'Git commit shown after the version in release builds, for example by packages.'
+)

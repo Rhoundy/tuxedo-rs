@@ -1,6 +1,6 @@
 [package]
 name = "tailor_gui"
-version = "0.2.5"
+version = "0.3.0"
 authors = ["Aaron Erhardt <aaron.erhardt@t-online.de>"]
 edition = "2021"
 publish = false

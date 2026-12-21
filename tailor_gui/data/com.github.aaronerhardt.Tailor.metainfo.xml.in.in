@@ -3,25 +3,15 @@
 <component type="desktop-application">
   <id>@app-id@</id>
   <metadata_license>CC0</metadata_license>
-  <!-- Insert your license of choice here -->
-  <!-- <project_license>MIT</project_license> -->
+  <project_license>GPL-2.0-or-later</project_license>
   <name>Tailor</name>
-  <summary>Write a GTK + Rust application</summary>
+  <summary>Control the fans, lights and power settings of TUXEDO laptops</summary>
   <description>
-    <p>A boilerplate template for GTK + Rust. It uses Meson as a build system and has flatpak support by default.</p>
+    <p>Tailor is the app for tailord, the hardware service of tuxedo-rs. It sets fan curves, keyboard and light bar colors, power limits and charging profiles, switches profiles when the laptop is plugged in or runs on battery, and controls the TUXEDO Aquaris water cooler.</p>
   </description>
-  <screenshots>
-    <screenshot type="default">
-      <image>https://gitlab.gnome.org/bilelmoussaoui/tailor_gui/raw/master/data/resources/screenshots/screenshot1.png</image>
-      <caption>Main window</caption>
-    </screenshot>
-  </screenshots>
-  <url type="homepage">https://gitlab.gnome.org/bilelmoussaoui/tailor_gui</url>
-  <url type="bugtracker">https://gitlab.gnome.org/bilelmoussaoui/tailor_gui/issues</url>
+  <url type="homepage">https://github.com/AaronErhardt/tuxedo-rs</url>
+  <url type="bugtracker">https://github.com/AaronErhardt/tuxedo-rs/issues</url>
   <content_rating type="oars-1.0" />
-  <releases>
-    <release version="0.1.0" date="2019-07-11" />
-  </releases>
   <kudos>
      <!--
        GNOME Software kudos:

@@ -498,7 +498,7 @@ impl Keyboard {
 
 /// LEDs whose functions only differ in a number, like `kbd_backlight`, `kbd_backlight_1`,
 /// `kbd_backlight_2`, ... belong together.
-fn function_group(function: &str) -> &str {
+pub fn function_group(function: &str) -> &str {
     match function.rsplit_once('_') {
         Some((base, number)) if number.chars().all(|c| c.is_ascii_digit()) => base,
         _ => function,

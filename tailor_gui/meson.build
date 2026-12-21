@@ -1,7 +1,7 @@
 project(
   'tailor_gui',
   'rust',
-  version: '0.1.0',
+  version: '0.3.0',
   meson_version: '>= 0.59',
   # license: 'MIT',
 )
@@ -44,7 +44,11 @@ if get_option('profile') == 'development'
   application_id = '@0@.@1@'.format(base_id, profile)
 else
   profile = ''
-  version_suffix = ''
+  if get_option('vcs_tag') == ''
+    version_suffix = ''
+  else
+    version_suffix = '-@0@'.format(get_option('vcs_tag'))
+  endif
   application_id = base_id
 endif
 

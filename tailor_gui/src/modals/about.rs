@@ -15,12 +15,15 @@ impl SimpleComponent for AboutDialog {
 
     fn init_root() -> Self::Root {
         adw::AboutWindow::builder()
+            .application_name("Tailor")
             .application_icon(APP_ID)
             .license_type(gtk::License::Gpl20)
             .website("https://github.com/AaronErhardt/tuxedo-rs/")
             .version(VERSION)
             //.translator_credits(&gettext("translator-credits"))
             .modal(true)
+            // The same window is shown again the next time, so don't destroy it.
+            .hide_on_close(true)
             .developers(vec!["Aaron Erhardt"])
             .artists(vec!["Aaron Erhardt"])
             .build()

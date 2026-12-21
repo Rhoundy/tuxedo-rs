@@ -692,7 +692,7 @@ pub fn fan_name(idx: usize, fans: usize) -> String {
     }
 }
 
-fn power_limit_label(name: &str) -> (String, &'static str) {
+pub fn power_limit_label(name: &str) -> (String, &'static str) {
     match name {
         "pl1" => (
             "Sustained power (PL1)".to_owned(),
@@ -710,7 +710,7 @@ fn power_limit_label(name: &str) -> (String, &'static str) {
     }
 }
 
-fn charging_profile_name(name: &str) -> String {
+pub fn charging_profile_name(name: &str) -> String {
     match name {
         "high_capacity" => "Full capacity".to_owned(),
         "balanced" => "Balanced".to_owned(),
@@ -720,7 +720,7 @@ fn charging_profile_name(name: &str) -> String {
 }
 
 /// `balance_performance` -> `Balance performance`
-fn pretty_name(name: &str) -> String {
+pub fn pretty_name(name: &str) -> String {
     let name = name.replace('_', " ");
     let mut chars = name.chars();
     match chars.next() {
