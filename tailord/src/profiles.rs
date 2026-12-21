@@ -105,7 +105,24 @@ impl Profile {
             tracing::warn!("Failed to load active profile at `{ACTIVE_PROFILE_PATH}`: {err:?}");
             ProfileInfo::default()
         });
-        tracing::info!("Loaded profile at `{ACTIVE_PROFILE_PATH}`: {profile_info:?}");
+        // Keyboards with one LED per key have over a hundred LED entries,
+        // so only count them here.
+        let ProfileInfo {
+            fans,
+            leds,
+            performance_profile,
+            tdp,
+            cpu,
+            ctgp_offset,
+            charging_profile,
+        } = &profile_info;
+        tracing::info!(
+            "Loaded profile at `{ACTIVE_PROFILE_PATH}`: fans: {fans:?}, LEDs: {}, \
+             performance profile: {performance_profile:?}, TDP: {tdp:?}, CPU: {cpu:?}, \
+             cTGP offset: {ctgp_offset:?}, charging profile: {charging_profile:?}",
+            leds.len()
+        );
+        tracing::debug!("LED profiles: {leds:?}");
 
         let power = PowerProfile::new(&profile_info);
 
