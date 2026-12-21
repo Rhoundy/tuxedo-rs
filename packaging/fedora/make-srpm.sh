@@ -13,7 +13,9 @@ cd "$(git rev-parse --show-toplevel)"
 
 commit=$(git rev-parse --verify "$ref^{commit}")
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' tailord/Cargo.toml | head -n 1)
-date=$(git log -1 --format=%cd --date=format:%Y%m%d "$commit")
+# The commit time (UTC) is part of the release, so newer commits always
+# get a higher version, even several on the same day.
+date=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d%H%M%S "$commit")
 changelog_date=$(LC_ALL=C git log -1 --format=%cd --date=format:'%a %b %d %Y' "$commit")
 name=tuxedo-rs-$version
 spec_in=$(pwd)/packaging/fedora/tuxedo-rs.spec.in
