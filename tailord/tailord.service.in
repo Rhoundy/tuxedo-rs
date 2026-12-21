@@ -7,6 +7,9 @@ Type=dbus
 BusName=com.tux.Tailor
 ExecStart=@BIN@
 Environment="RUST_BACKTRACE=1"
+# After a crash, tailord has given the fan control back to the firmware.
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target

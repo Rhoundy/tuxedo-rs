@@ -12,10 +12,12 @@ pub mod util;
 
 use std::{
     future::pending,
+    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU8},
         Arc,
     },
+    time::{Duration, Instant},
 };
 
 use dbus::{
@@ -24,7 +26,7 @@ use dbus::{
 use profiles::Profile;
 use tailor_api::{ColorProfile, LedControllerMode};
 use tokio::sync::mpsc;
-use tuxedo_ioctl::hal::IoInterface;
+use tuxedo_ioctl::hal::{IoInterface, IoctlResult};
 
 use crate::{
     aquaris::AquarisRuntime,
@@ -38,6 +40,9 @@ use crate::{
 };
 
 const DBUS_NAME: &str = "com.tux.Tailor";
+const TUXEDO_IO_DEVICE_FILE: &str = "/dev/tuxedo_io";
+/// The driver might not be loaded yet if tailord starts early during boot.
+const DRIVER_TIMEOUT: Duration = Duration::from_secs(10);
 const DBUS_PATH: &str = "/com/tux/Tailor";
 
 fn main() {
@@ -55,6 +60,27 @@ fn main() {
         .init();
 
     tokio_uring::start(start_runtime());
+}
+
+/// Open the interface of the tuxedo_io driver, and wait for it if it isn't loaded yet.
+async fn open_io_interface() -> IoctlResult<IoInterface> {
+    let start = Instant::now();
+    let mut waiting = false;
+    loop {
+        match IoInterface::new() {
+            Err(_)
+                if start.elapsed() < DRIVER_TIMEOUT
+                    && !Path::new(TUXEDO_IO_DEVICE_FILE).exists() =>
+            {
+                if !waiting {
+                    tracing::info!("Waiting for the tuxedo_io driver");
+                    waiting = true;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 #[tracing::instrument]
@@ -78,7 +104,7 @@ async fn start_runtime() {
     Profile::init_if_necessary(SupportedFeatures { mode });
     let profile = Profile::load();
 
-    let (device, _webcam, tdp) = match IoInterface::new() {
+    let (device, _webcam, tdp) = match open_io_interface().await {
         Ok(interface) => {
             let IoInterface {
                 device,
@@ -94,6 +120,9 @@ async fn start_runtime() {
             (None, None, None)
         }
     };
+    if let Some(device) = &device {
+        shutdown::reset_fans_on_panic(device.clone());
+    }
 
     // Set by the Aquaris runtime while the water cooler is connected and pumping.
     let water_cooling = Arc::new(AtomicBool::new(false));
@@ -262,14 +291,15 @@ async fn start_runtime() {
             aquaris::shutdown(&aquaris_command_sender).await;
             // Hand fan control back to the firmware, otherwise the fans keep
             // running at the last speed set by tailord. The runtime is
-            // single-threaded and there is no await between this and the abort, so no
+            // single-threaded and there is no await between this and the exit, so no
             // fan runtime can set a speed afterwards.
             if let Some(device) = &device {
                 if let Err(err) = device.set_fans_auto() {
                     tracing::error!("Failed to set fans to automatic mode: `{err}`");
                 }
             }
-            std::process::abort()
+            // Exit successfully, so systemd only restarts tailord after a crash.
+            std::process::exit(0)
         }
     }
 }
