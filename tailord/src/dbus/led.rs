@@ -15,28 +15,25 @@ pub struct LedInterface {
 impl LedInterface {
     async fn add_profile(&self, name: &str, value: &str) -> fdo::Result<()> {
         // Verify correctness of the file.
-        serde_json::from_str::<ColorProfile>(value)
+        let profile = serde_json::from_str::<ColorProfile>(value)
             .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
         util::write_file(KEYBOARD_DIR, name, value.as_bytes()).await?;
 
-        // Reload if the keyboard profile is part of the active global profile
+        // Update the LEDs that use this profile in the active global profile.
+        // Only those, because keyboards with one LED per key take a while to update.
         let info = Profile::get_active_profile_info()?;
-        if info.leds.iter().any(|prof| prof.profile == name) {
-            let info = Profile::load();
-            for handle in &self.handles {
-                let profile = info
-                    .leds
-                    .iter()
-                    .find_map(|(info, profile)| {
-                        if info == &handle.info {
-                            Some(profile.clone())
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or_else(|| ColorProfile::default(handle.info.mode));
-
-                handle.profile_sender.send(profile).await.unwrap();
+        for handle in &self.handles {
+            let uses_profile = info.leds.iter().any(|led| {
+                led.profile == name
+                    && led.device_name == handle.info.device_name
+                    && led.function == handle.info.function
+            });
+            if uses_profile {
+                handle
+                    .profile_sender
+                    .send(profile.clone())
+                    .await
+                    .map_err(|err| fdo::Error::Failed(err.to_string()))?;
             }
         }
         Ok(())

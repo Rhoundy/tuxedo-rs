@@ -1,4 +1,4 @@
-use std::{process::Command, sync::Arc};
+use std::{process::Command, sync::Arc, time::Duration};
 
 use tailor_api::{ChargingInfo, CpuProfile, CtgpInfo, PowerInfo, ProfileInfo, TdpInfo};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -6,6 +6,12 @@ use tuxedo_ioctl::hal::{traits::TdpDevice, IoctlResult};
 use tuxedo_sysfs::{charging::ChargingProfile, cpu::CpuController, ctgp::CtgpOffset};
 
 use crate::suspend::{get_suspend_receiver, process_suspend};
+
+/// nvidia-smi doesn't answer if the NVIDIA driver has problems.
+const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_secs(5);
+/// nvidia-smi in the `PATH`, or where NixOS installs it (the `PATH` of services
+/// doesn't contain it there).
+const NVIDIA_SMI: [&str; 2] = ["nvidia-smi", "/run/current-system/sw/bin/nvidia-smi"];
 
 /// The power settings of a profile.
 /// Settings that are `None` are left unchanged.
@@ -196,11 +202,13 @@ impl PowerRuntime {
 
     async fn get_max_ctgp_offset(&mut self) -> Option<u8> {
         if self.max_ctgp_offset.is_none() {
-            // This can take a while if the GPU is suspended.
-            self.max_ctgp_offset = tokio::task::spawn_blocking(read_max_ctgp_offset)
-                .await
-                .ok()
-                .flatten();
+            // This can take a while if the GPU is suspended, and nvidia-smi might not
+            // answer at all if the driver has problems.
+            let read = tokio::task::spawn_blocking(read_max_ctgp_offset);
+            match tokio::time::timeout(NVIDIA_SMI_TIMEOUT, read).await {
+                Ok(max) => self.max_ctgp_offset = max.ok().flatten(),
+                Err(_) => tracing::warn!("nvidia-smi didn't answer in time"),
+            }
         }
         self.max_ctgp_offset
     }
@@ -326,14 +334,26 @@ async fn set_cpu_profile(cpu: &CpuController, profile: &CpuProfile) {
 
 /// The limit is only available through the NVIDIA driver.
 fn read_max_ctgp_offset() -> Option<u8> {
-    let output = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=power.default_limit,power.max_limit",
-            "--format=csv,noheader,nounits",
-        ])
-        .output()
-        .map_err(|err| tracing::warn!("Failed to run nvidia-smi: `{err}`"))
-        .ok()?;
+    let output = NVIDIA_SMI.iter().find_map(|program| {
+        let output = Command::new(program)
+            .args([
+                "--query-gpu=power.default_limit,power.max_limit",
+                "--format=csv,noheader,nounits",
+            ])
+            .output();
+        match output {
+            Ok(output) => Some(output),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err) => {
+                tracing::warn!("Failed to run nvidia-smi: `{err}`");
+                None
+            }
+        }
+    });
+    let Some(output) = output else {
+        tracing::warn!("Failed to run nvidia-smi");
+        return None;
+    };
     let max = parse_max_ctgp_offset(&String::from_utf8_lossy(&output.stdout));
     if max.is_none() {
         tracing::warn!("nvidia-smi didn't report the power limit of the GPU");

@@ -19,20 +19,14 @@ pub struct ProfileInterface {
     pub auto_profiles_sender: mpsc::Sender<()>,
 }
 
+/// Settings that older clients don't know. They are kept if a client doesn't send them.
+const POWER_SETTINGS: [&str; 4] = ["tdp", "cpu", "ctgp_offset", "charging_profile"];
+
 impl ProfileInterface {
     /// Replace or remove a profile that is activated automatically.
     async fn replace_auto_profile(&self, from: &str, to: Option<&str>) -> fdo::Result<()> {
         let mut auto_profiles = Profile::get_auto_profiles()?;
-        let mut changed = false;
-
-        for profile in [&mut auto_profiles.ac, &mut auto_profiles.battery] {
-            if profile.as_deref() == Some(from) {
-                *profile = to.map(str::to_owned);
-                changed = true;
-            }
-        }
-
-        if changed {
+        if auto_profiles.replace(from, to) {
             Profile::set_auto_profiles(&auto_profiles).await?;
         }
         Ok(())
@@ -42,11 +36,26 @@ impl ProfileInterface {
 #[interface(name = "com.tux.Tailor.Profiles")]
 impl ProfileInterface {
     async fn add_profile(&self, name: &str, value: &str) -> fdo::Result<()> {
+        let mut profile: serde_json::Value =
+            serde_json::from_str(value).map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
+
+        // Older clients don't know the power settings and would remove them.
+        if let (Some(new), Ok(stored)) = (
+            profile.as_object_mut(),
+            util::read_json::<serde_json::Value>(PROFILE_DIR, name).await,
+        ) {
+            for key in POWER_SETTINGS {
+                if let (false, Some(value)) = (new.contains_key(key), stored.get(key)) {
+                    new.insert(key.to_owned(), value.clone());
+                }
+            }
+        }
+
         // Verify correctness of the file.
-        serde_json::from_str::<ProfileInfo>(value)
+        serde_json::from_value::<ProfileInfo>(profile.clone())
             .map_err(|err| fdo::Error::InvalidArgs(err.to_string()))?;
 
-        util::write_file(PROFILE_DIR, name, value.as_bytes()).await
+        util::write_json(PROFILE_DIR, name, &profile).await
     }
 
     async fn get_profile(&self, name: &str) -> fdo::Result<String> {
@@ -59,7 +68,11 @@ impl ProfileInterface {
 
     async fn remove_profile(&self, name: &str) -> fdo::Result<()> {
         util::remove_file(PROFILE_DIR, name).await?;
-        self.replace_auto_profile(name, None).await
+        // The profile is removed already, so don't fail because of the automatic profiles.
+        if let Err(err) = self.replace_auto_profile(name, None).await {
+            tracing::warn!("Failed to update the automatic profiles: `{err}`");
+        }
+        Ok(())
     }
 
     async fn rename_profile(&mut self, from: &str, to: &str) -> fdo::Result<Vec<String>> {
@@ -69,7 +82,10 @@ impl ProfileInterface {
             )))
         } else {
             util::move_file(PROFILE_DIR, from, to).await?;
-            self.replace_auto_profile(from, Some(to)).await?;
+            // The profile is renamed already, so continue even if this fails.
+            if let Err(err) = self.replace_auto_profile(from, Some(to)).await {
+                tracing::warn!("Failed to update the automatic profiles: `{err}`");
+            }
 
             if self.get_active_profile_name().await? == from {
                 self.set_active_profile_name(to).await?;

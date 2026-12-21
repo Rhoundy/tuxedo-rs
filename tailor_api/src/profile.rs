@@ -48,3 +48,18 @@ pub struct AutoProfiles {
     pub ac: Option<String>,
     pub battery: Option<String>,
 }
+
+impl AutoProfiles {
+    /// Replace a profile, for example after it was renamed, or remove it if `to` is `None`.
+    /// Returns `true` if something changed.
+    pub fn replace(&mut self, from: &str, to: Option<&str>) -> bool {
+        let mut changed = false;
+        for profile in [&mut self.ac, &mut self.battery] {
+            if profile.as_deref() == Some(from) {
+                *profile = to.map(str::to_owned);
+                changed = true;
+            }
+        }
+        changed
+    }
+}

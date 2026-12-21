@@ -39,7 +39,12 @@ impl CpuController {
         if policies.is_empty() {
             Ok(None)
         } else {
-            policies.sort_unstable();
+            // policy2 before policy10
+            policies.sort_unstable_by_key(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.trim_start_matches("policy").parse::<u32>().ok())
+            });
             Ok(Some(Self {
                 boost_path: path.join("boost"),
                 policies,
@@ -102,7 +107,8 @@ impl CpuController {
     pub async fn set_governor(&self, governor: &str) -> Result<(), io::Error> {
         check_supported(governor, &self.get_available_governors().await?)?;
         for policy in &self.policies {
-            write_value(policy.join("scaling_governor"), governor.to_owned()).await?;
+            let result = write_value(policy.join("scaling_governor"), governor.to_owned()).await;
+            skip_offline_cpu(result)?;
         }
         Ok(())
     }
@@ -117,7 +123,7 @@ impl CpuController {
         )?;
         for policy in &self.policies {
             let path = policy.join("energy_performance_preference");
-            write_value(path, preference.to_owned()).await?;
+            skip_offline_cpu(write_value(path, preference.to_owned()).await)?;
         }
         Ok(())
     }
@@ -130,7 +136,11 @@ impl CpuController {
         max: Option<u32>,
     ) -> Result<(), io::Error> {
         for policy in &self.policies {
-            let lowest = read_frequency(policy.join("cpuinfo_min_freq")).await?;
+            let lowest =
+                match skip_offline_cpu(read_frequency(policy.join("cpuinfo_min_freq")).await)? {
+                    Some(lowest) => lowest,
+                    None => continue,
+                };
             let highest = read_frequency(policy.join("cpuinfo_max_freq")).await?;
             if lowest > highest {
                 return Err(io::Error::new(
@@ -150,6 +160,19 @@ impl CpuController {
             }
         }
         Ok(())
+    }
+}
+
+/// Linux error code of a busy resource.
+const EBUSY: i32 = 16;
+
+/// The settings of offline CPUs can't be read or changed (the kernel reports them as busy),
+/// so skip them instead of stopping at the first one. Returns `None` for an offline CPU.
+fn skip_offline_cpu<T>(result: Result<T, io::Error>) -> Result<Option<T>, io::Error> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.raw_os_error() == Some(EBUSY) => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -289,6 +312,15 @@ mod test {
         });
 
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn test_skip_offline_cpu() {
+        assert_eq!(skip_offline_cpu(Ok(5)).unwrap(), Some(5));
+        let busy = io::Error::from_raw_os_error(EBUSY);
+        assert_eq!(skip_offline_cpu::<u32>(Err(busy)).unwrap(), None);
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(skip_offline_cpu::<u32>(Err(denied)).is_err());
     }
 
     #[test]

@@ -33,6 +33,8 @@ pub struct PowerSourceRuntime {
     power_handle: PowerRuntimeHandle,
     /// Notifies about changes of the configured profiles.
     update_receiver: mpsc::Receiver<()>,
+    /// The last known power source, kept when reconnecting after an error.
+    on_battery: Option<bool>,
 }
 
 impl PowerSourceRuntime {
@@ -45,6 +47,7 @@ impl PowerSourceRuntime {
             connection,
             power_handle,
             update_receiver,
+            on_battery: None,
         }
     }
 
@@ -72,20 +75,22 @@ impl PowerSourceRuntime {
             .await?;
         let mut tuned_changes = tuned.receive_profile_changed().await?;
 
-        let mut on_battery = upower.on_battery().await?;
-        self.activate_profile(on_battery).await;
+        // Keep a manually selected profile until the power source really changes,
+        // also when reconnecting after an error.
+        let on_battery = upower.on_battery().await?;
+        self.power_source_changed(on_battery).await;
 
         loop {
             tokio::select! {
                 Some(change) = power_source_changes.next() => {
-                    let new_value = change.get().await?;
-                    // Keep a manually selected profile until the power source really changes.
-                    if on_battery != new_value {
-                        on_battery = new_value;
+                    let on_battery = change.get().await?;
+                    self.power_source_changed(on_battery).await;
+                }
+                Some(()) = self.update_receiver.recv() => {
+                    if let Some(on_battery) = self.on_battery {
                         self.activate_profile(on_battery).await;
                     }
                 }
-                Some(()) = self.update_receiver.recv() => self.activate_profile(on_battery).await,
                 Some(_) = tuned_changes.next() => {
                     // TuneD changes some CPU settings as well, for example if the power source
                     // changes. Make sure that the settings of the active profile are used.
@@ -94,6 +99,13 @@ impl PowerSourceRuntime {
                 }
                 else => return Err(zbus::Error::Failure("Connection closed".to_owned())),
             }
+        }
+    }
+
+    async fn power_source_changed(&mut self, on_battery: bool) {
+        if self.on_battery != Some(on_battery) {
+            self.on_battery = Some(on_battery);
+            self.activate_profile(on_battery).await;
         }
     }
 
