@@ -5,7 +5,9 @@ use gtk::cairo::Operator;
 use gtk::gdk;
 use gtk::gdk::RGBA;
 use gtk::glib::{timeout_add_local_once, MainContext, SourceId};
-use gtk::prelude::{BoxExt, ButtonExt, DrawingAreaExt, GestureDragExt, OrientableExt, WidgetExt};
+use gtk::prelude::{
+    BoxExt, ButtonExt, DrawingAreaExt, GestureDragExt, GtkWindowExt, OrientableExt, WidgetExt,
+};
 use relm4::abstractions::DrawHandler;
 use relm4::{
     adw, component, gtk, Component, ComponentController, ComponentParts, ComponentSender,
@@ -14,6 +16,7 @@ use relm4::{
 use relm4_components::simple_combo_box::{SimpleComboBox, SimpleComboBoxMsg};
 use tailor_api::FanProfilePoint;
 
+use super::chart::{self, ChartArea};
 use crate::state::{hardware_capabilities, tailor_connection, TailorStateMsg, STATE};
 use crate::templates;
 
@@ -42,6 +45,7 @@ pub struct FanEdit {
     drawing_handler: DrawHandler,
     drawn_points: Vec<(f64, f64)>,
     colors: Colors,
+    chart_colors: chart::Colors,
     selection: Option<usize>,
     active_drag_info: Option<(usize, f64, f64)>,
     drag_into_danger_zone: bool,
@@ -76,6 +80,7 @@ impl Component for FanEdit {
     view! {
         #[template]
         dialog = templates::DialogWindow {
+            set_default_size: (820, 520),
             #[watch]
             set_visible: model.visible,
 
@@ -96,9 +101,17 @@ impl Component for FanEdit {
                             add_css_class: "title-4",
                             set_margin_all: 12,
                             #[watch]
-                            set_label: &format!("Edit fan profile '{}'", model.profile_name.as_deref().unwrap_or_default()),
+                            set_label: &format!("Edit fan curve '{}'", model.profile_name.as_deref().unwrap_or_default()),
                         },
                     },
+                },
+
+                gtk::Label {
+                    set_margin_start: 12,
+                    set_margin_end: 12,
+                    set_wrap: true,
+                    add_css_class: "dim-label",
+                    set_label: "The fan speed (left) for each temperature (bottom). Drag a point to move it, click an empty spot to add a point.",
                 },
 
                 gtk::Overlay {
@@ -116,7 +129,11 @@ impl Component for FanEdit {
                         set_hexpand: true,
                         add_controller = gtk::GestureDrag {
                             connect_drag_begin[sender] => move |_, x, y| {
-                                sender.input(FanEditInput::DragStart((x, y)));
+                                // The chart starts after the labels of the axes.
+                                sender.input(FanEditInput::DragStart((
+                                    x - ChartArea::MARGIN_LEFT,
+                                    y - ChartArea::MARGIN_TOP,
+                                )));
                             },
                             connect_drag_update[sender] => move |_, x, y| {
                                 sender.input(FanEditInput::DragUpdate((x, y)));
@@ -193,6 +210,7 @@ impl Component for FanEdit {
             drawing_handler: DrawHandler::new(),
             active_drag_info: None,
             colors,
+            chart_colors: chart::Colors::new(),
             drag_into_danger_zone: false,
             drawn_points: Vec::new(),
             selection: None,
@@ -302,10 +320,13 @@ impl Component for FanEdit {
 }
 
 impl FanEdit {
+    /// Size of the chart without the labels of the axes.
     fn dimensions(&self) -> (f64, f64) {
-        let width = self.drawing_handler.width() as f64;
-        let height = (self.drawing_handler.height() - 5) as f64;
-        (width, height)
+        let area = ChartArea::new(
+            self.drawing_handler.width() as f64,
+            self.drawing_handler.height() as f64,
+        );
+        (area.width, area.height)
     }
 
     fn temp_range(&self) -> f64 {
@@ -406,9 +427,31 @@ impl FanEdit {
         // Clear the image surface
         ctx.set_operator(Operator::Source);
         ctx.set_source_rgba(0.0, 0.0, 0.0, 0.0);
-        ctx.rectangle(0.0, 0.0, width, height + 5.0);
+        ctx.rectangle(
+            0.0,
+            0.0,
+            self.drawing_handler.width() as f64,
+            self.drawing_handler.height() as f64,
+        );
         ctx.fill().unwrap();
         ctx.set_operator(Operator::Over);
+
+        let temp_range = self.temp_range();
+        let area = ChartArea::new(
+            self.drawing_handler.width() as f64,
+            self.drawing_handler.height() as f64,
+        );
+        let max_temp = (20.0 + temp_range).clamp(20.0, 255.0) as u8;
+        chart::draw_fan_axes(
+            &ctx,
+            &area,
+            (20..=max_temp).step_by(10),
+            |temp| Self::temp_to_x(temp, temp_range, width),
+            |fan| Self::fan_to_y(fan, height),
+            &self.chart_colors,
+        );
+        // Draw the curve inside the axes.
+        ctx.translate(area.left, area.top);
 
         if self.drag_into_danger_zone {
             let temp_range = self.temp_range();

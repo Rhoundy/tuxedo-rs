@@ -1,11 +1,12 @@
 use std::time::Duration;
 
+use adw::prelude::NavigationPageExt;
 use gtk::prelude::{
-    ApplicationExt, ApplicationWindowExt, GtkWindowExt, ObjectExt, SettingsExt, WidgetExt,
+    ApplicationExt, ApplicationWindowExt, BoxExt, GtkWindowExt, IsA, ListBoxRowExt, OrientableExt,
+    SettingsExt, WidgetExt,
 };
 use gtk::{gio, glib};
 use relm4::actions::{RelmAction, RelmActionGroup};
-use relm4::gtk::prelude::{BoxExt, OrientableExt};
 use relm4::{
     adw, gtk, main_application, Component, ComponentController, ComponentParts, ComponentSender,
     Controller,
@@ -13,26 +14,41 @@ use relm4::{
 use relm4_icons::icon_names;
 use tailor_api::ProfileInfo;
 
+use crate::components::aquaris::Aquaris;
+use crate::components::dashboard::Dashboard;
 use crate::components::fan_list::FanList;
 use crate::components::hardware_info::HardwareInfo;
-use crate::components::led_list::LedList;
+use crate::components::keyboard::Keyboard;
 use crate::components::profiles::Profiles;
+use crate::components::settings::Settings;
 use crate::config::{APP_ID, PROFILE};
 use crate::modals::about::AboutDialog;
 use crate::state::{initialize_tailor_state, TailorStateInner, STATE};
 
 const CONNECT_ERROR_MSG: &str = r#"Please make sure <a href="https://github.com/AaronErhardt/tuxedo-rs#tailord">tailord</a> is running correctly on your system. Tailor will connect automatically once tailord becomes available."#;
 
+/// Name, title and icon of the pages in the sidebar.
+const PAGES: [(&str, &str, &str); 6] = [
+    ("dashboard", "Dashboard", icon_names::HOME_REGULAR),
+    (
+        "profiles",
+        "Profiles",
+        icon_names::DOCUMENT_BULLET_LIST_REGULAR,
+    ),
+    (
+        "fans",
+        "Fan curves",
+        icon_names::DATA_BAR_VERTICAL_ASCENDING_FILLED,
+    ),
+    ("keyboard", "Keyboard", icon_names::KEYBOARD_REGULAR),
+    ("aquaris", "Aquaris", icon_names::DROP_REGULAR),
+    ("settings", "Settings", icon_names::SETTINGS_REGULAR),
+];
+
 pub enum ConnectionState {
     Connecting,
     Ok,
     Error,
-}
-
-impl ConnectionState {
-    fn is_ok(&self) -> bool {
-        matches!(self, ConnectionState::Ok)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,7 +75,6 @@ pub(super) enum AppMsg {
 }
 
 relm4::new_action_group!(pub(super) WindowActionGroup, "win");
-relm4::new_stateless_action!(PreferencesAction, WindowActionGroup, "preferences");
 relm4::new_stateless_action!(pub(super) ShortcutsAction, WindowActionGroup, "show-help-overlay");
 relm4::new_stateless_action!(AboutAction, WindowActionGroup, "about");
 relm4::new_stateless_action!(HardwareInfoAction, WindowActionGroup, "hw-info");
@@ -74,7 +89,6 @@ impl Component for App {
     menu! {
         primary_menu: {
             section! {
-                "_Preferences" => PreferencesAction,
                 "_Keyboard Shortcuts" => ShortcutsAction,
                 "_Hardware information" => HardwareInfoAction,
                 "_About Tailor" => AboutAction,
@@ -85,6 +99,8 @@ impl Component for App {
     view! {
         main_window = adw::ApplicationWindow::new(&main_application()) {
             set_visible: true,
+            set_width_request: 360,
+            set_height_request: 300,
             connect_close_request[sender] => move |_| {
                 sender.input(AppMsg::Quit);
                 gtk::glib::Propagation::Stop
@@ -110,66 +126,62 @@ impl Component for App {
                 #[watch]
                 add_toast?: model.error.clone(),
 
-                gtk::Box {
-                    set_orientation: gtk::Orientation::Vertical,
+                #[transition(Crossfade)]
+                match &model.connection_state {
+                    ConnectionState::Ok => {
+                        adw::NavigationSplitView {
+                            set_min_sidebar_width: 200.0,
+                            set_max_sidebar_width: 220.0,
 
-                    adw::HeaderBar {
-                        set_centering_policy: adw::CenteringPolicy::Strict,
-
-                        #[wrap(Some)]
-                        #[transition(SlideDown)]
-                        set_title_widget = if model.connection_state.is_ok() {
-                            #[name = "view_title"]
-                            adw::ViewSwitcherTitle {
-                                set_stack: Some(&view_stack),
+                            #[wrap(Some)]
+                            set_sidebar = &adw::NavigationPage {
                                 set_title: "Tailor",
-                            }
-                        } else {
-                            gtk::Label {
-                                set_label: "Tailor",
-                            }
-                        },
 
-                        pack_end = &gtk::MenuButton {
-                            set_icon_name: icon_names::MENU_LARGE,
-                            set_menu_model: Some(&primary_menu),
-                        }
-                    },
-                    #[transition(SlideDown)]
-                    match &model.connection_state {
-                        ConnectionState::Ok => {
-                            gtk::Box {
-                                set_orientation: gtk::Orientation::Vertical,
-                                set_vexpand: true,
-
-                                #[name = "view_stack"]
-                                adw::ViewStack {
-                                    set_vexpand: true,
-                                    set_margin_start: 12,
-                                    set_margin_end: 12,
-
-                                    #[local_ref]
-                                    add_titled[Some("profiles"), "Profiles"] = profile_widget -> gtk::ScrolledWindow {} -> {
-                                        set_icon_name: Some(icon_names::SETTINGS),
+                                #[wrap(Some)]
+                                set_child = &adw::ToolbarView {
+                                    add_top_bar = &adw::HeaderBar {
+                                        pack_end = &gtk::MenuButton {
+                                            set_icon_name: icon_names::MENU_LARGE,
+                                            set_menu_model: Some(&primary_menu),
+                                        }
                                     },
-                                    #[local_ref]
-                                    add_titled[Some("led"), "LED"] = led_list_widget -> gtk::ScrolledWindow {} -> {
-                                        set_icon_name: Some(icon_names::COLOR),
-                                    },
-                                    #[local_ref]
-                                    add_titled[Some("fan"), "Fan control"] = fan_list -> gtk::ScrolledWindow {} -> {
-                                        set_icon_name: Some(icon_names::DATA_BAR_VERTICAL_ASCENDING_FILLED),
+
+                                    #[wrap(Some)]
+                                    set_content = &gtk::ScrolledWindow {
+                                        set_hscrollbar_policy: gtk::PolicyType::Never,
+
+                                        #[local_ref]
+                                        sidebar -> gtk::ListBox {
+                                            add_css_class: "navigation-sidebar",
+                                            connect_row_selected[stack] => move |_, row| {
+                                                if let Some(row) = row {
+                                                    stack.set_visible_child_name(&row.widget_name());
+                                                }
+                                            },
+                                        },
                                     },
                                 },
-                                #[name = "view_bar"]
-                                adw::ViewSwitcherBar {
-                                    set_stack: Some(&view_stack),
-                                }
-                            }
-                        },
-                        ConnectionState::Connecting => {
+                            },
+
+                            #[wrap(Some)]
+                            set_content = &adw::NavigationPage {
+                                set_title: "Tailor",
+
+                                #[local_ref]
+                                #[wrap(Some)]
+                                set_child = stack_widget -> gtk::Stack {
+                                    set_transition_type: gtk::StackTransitionType::Crossfade,
+                                },
+                            },
+                        }
+                    },
+                    ConnectionState::Connecting => {
+                        adw::ToolbarView {
+                            add_top_bar = &adw::HeaderBar {},
+
                             #[name = "loading_box"]
-                            gtk::Box {
+                            #[wrap(Some)]
+                            set_content = &gtk::Box {
                                 set_orientation: gtk::Orientation::Vertical,
                                 set_spacing: 15,
                                 set_valign: gtk::Align::Center,
@@ -184,14 +196,20 @@ impl Component for App {
                                     start: (),
                                 }
                             }
-                        },
-                        ConnectionState::Error => {
-                            #[name = "error_box"]
-                            gtk::Box {
+                        }
+                    },
+                    ConnectionState::Error => {
+                        adw::ToolbarView {
+                            add_top_bar = &adw::HeaderBar {},
+
+                            #[wrap(Some)]
+                            set_content = &gtk::Box {
                                 set_orientation: gtk::Orientation::Vertical,
                                 set_spacing: 15,
                                 set_valign: gtk::Align::Center,
                                 set_vexpand: true,
+                                set_margin_start: 12,
+                                set_margin_end: 12,
 
                                 gtk::Label {
                                     set_label: "Connection error",
@@ -245,17 +263,35 @@ impl Component for App {
             .launch(())
             .detach();
 
-        let mut led_list = LedList::builder().launch(()).detach();
-        led_list.detach_runtime();
-        let led_list_widget = &**led_list.widget();
+        let stack = gtk::Stack::new();
+        let sidebar = gtk::ListBox::new();
 
-        let mut fan_list = FanList::builder().launch(()).detach();
-        fan_list.detach_runtime();
-        let fan_list = &**fan_list.widget();
-
+        let mut dashboard = Dashboard::builder().launch(()).detach();
+        dashboard.detach_runtime();
         let mut profiles = Profiles::builder().launch(()).detach();
         profiles.detach_runtime();
-        let profile_widget = &**profiles.widget();
+        let mut fan_list = FanList::builder().launch(()).detach();
+        fan_list.detach_runtime();
+        let mut keyboard = Keyboard::builder().launch(()).detach();
+        keyboard.detach_runtime();
+        let mut aquaris = Aquaris::builder().launch(()).detach();
+        aquaris.detach_runtime();
+        let mut settings = Settings::builder().launch(()).detach();
+        settings.detach_runtime();
+
+        for (name, title, icon) in PAGES {
+            let widget: gtk::Widget = match name {
+                "dashboard" => page(title, &**dashboard.widget()),
+                // The profiles have their own header bars to navigate to the editor.
+                "profiles" => profiles.widget().clone().into(),
+                "fans" => page(title, &**fan_list.widget()),
+                "keyboard" => page(title, &**keyboard.widget()),
+                "aquaris" => page(title, &**aquaris.widget()),
+                _ => page(title, &**settings.widget()),
+            };
+            stack.add_named(&widget, Some(name));
+            sidebar.append(&sidebar_row(name, title, icon));
+        }
 
         let model = Self {
             about_dialog,
@@ -263,12 +299,10 @@ impl Component for App {
             error: None,
         };
 
+        let stack_widget = &stack;
         let widgets = view_output!();
 
-        widgets
-            .view_title
-            .bind_property("title-visible", &widgets.view_bar, "reveal")
-            .build();
+        sidebar.select_row(sidebar.row_at_index(0).as_ref());
 
         let shortcuts_action = {
             let shortcuts = widgets.shortcuts.clone();
@@ -338,6 +372,30 @@ impl Component for App {
     fn shutdown(&mut self, widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
         widgets.save_window_size().unwrap();
     }
+}
+
+/// A page with a header bar.
+fn page(title: &str, content: &impl IsA<gtk::Widget>) -> gtk::Widget {
+    let header_bar = adw::HeaderBar::new();
+    header_bar.set_title_widget(Some(&adw::WindowTitle::new(title, "")));
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header_bar);
+    view.set_content(Some(content));
+    view.into()
+}
+
+fn sidebar_row(name: &str, title: &str, icon: &str) -> gtk::ListBoxRow {
+    let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row_box.set_margin_top(6);
+    row_box.set_margin_bottom(6);
+    row_box.set_margin_start(6);
+    row_box.append(&gtk::Image::from_icon_name(icon));
+    row_box.append(&gtk::Label::new(Some(title)));
+
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(&row_box));
+    row.set_widget_name(name);
+    row
 }
 
 impl AppWidgets {

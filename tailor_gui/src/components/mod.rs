@@ -1,9 +1,13 @@
-pub mod color_button;
+pub mod aquaris;
+pub mod chart;
+pub mod dashboard;
 pub mod factories;
 pub mod fan_edit;
 pub mod fan_list;
 pub mod hardware_info;
-pub mod led_edit;
-pub mod led_list;
+pub mod illustrations;
+pub mod keyboard;
 pub mod new_entry;
+pub mod profile_editor;
 pub mod profiles;
+pub mod settings;

@@ -15,3 +15,18 @@ levelbar trough block {
 .fan-dialog .message-area {
   padding: 12px;
 }
+
+/* Colored icon badges in the profile list. Named colors work with all libadwaita versions. */
+.badge {
+  border-radius: 8px;
+  padding: 5px;
+  color: white;
+}
+
+.badge.blue { background-color: @blue_3; }
+.badge.green { background-color: @green_4; }
+.badge.yellow { background-color: @yellow_5; }
+.badge.orange { background-color: @orange_3; }
+.badge.red { background-color: @red_3; }
+.badge.purple { background-color: @purple_3; }
+.badge.slate { background-color: @dark_1; }

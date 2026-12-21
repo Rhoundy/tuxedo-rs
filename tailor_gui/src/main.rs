@@ -32,10 +32,9 @@ fn main() {
 }
 
 fn run_app() {
-    // Enable logging
+    // Enable logging. Only warnings and errors, because relm4 logs every update at the info level.
     tracing_subscriber::fmt()
-        .with_span_events(tracing_subscriber::fmt::format::FmtSpan::FULL)
-        .with_max_level(tracing::Level::INFO)
+        .with_max_level(tracing::Level::WARN)
         .init();
 
     setup();

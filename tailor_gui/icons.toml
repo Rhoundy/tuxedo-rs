@@ -1,2 +1,2 @@
 base_resource_path = "/com/github/aaronerhardt/Tailor/"
-icons = ["plus", "settings", "speedometer", "menu-large", "up", "down", "color", "cross-filled", "data-bar-vertical-ascending-filled"]
+icons = ["plus", "settings", "speedometer", "menu-large", "up", "down", "color", "cross-filled", "data-bar-vertical-ascending-filled", "battery", "plug-connected-regular", "drop-regular", "water-regular", "bluetooth", "home-regular", "document-bullet-list-regular", "keyboard-regular", "settings-regular", "lightbulb-regular", "brightness-high-regular", "fire", "leaf-two-regular"]
