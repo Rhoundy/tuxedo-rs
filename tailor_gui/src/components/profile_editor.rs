@@ -39,6 +39,8 @@ pub struct ProfileEditor {
     profile_names: Vec<String>,
     /// Increased on every change, to save only after the last one.
     generation: u64,
+    /// A change wasn't saved yet.
+    unsaved: bool,
     curves: Rc<RefCell<Vec<Vec<FanProfilePoint>>>>,
     chart: gtk::DrawingArea,
     title: adw::WindowTitle,
@@ -391,6 +393,7 @@ impl Component for ProfileEditor {
             fan_profiles,
             profile_names,
             generation: 0,
+            unsaved: false,
             curves,
             chart,
             title,
@@ -426,6 +429,7 @@ impl Component for ProfileEditor {
             ProfileEditorInput::Delete => {
                 // Don't save changes of a deleted profile.
                 self.generation += 1;
+                self.unsaved = false;
                 STATE.emit(TailorStateMsg::DeleteProfile(self.name.clone()));
                 sender.output(ProfileEditorOutput::Deleted).ok();
                 return;
@@ -501,6 +505,7 @@ impl Component for ProfileEditor {
         }
 
         self.generation += 1;
+        self.unsaved = true;
         let generation = self.generation;
         sender.oneshot_command(async move {
             tokio::time::sleep(SAVE_DELAY).await;
@@ -517,10 +522,7 @@ impl Component for ProfileEditor {
         match message {
             ProfileEditorCommand::Save(generation) => {
                 if generation == self.generation {
-                    STATE.emit(TailorStateMsg::UpdateProfileSettings {
-                        name: self.name.clone(),
-                        profile: self.info.clone(),
-                    });
+                    self.save();
                 }
             }
             ProfileEditorCommand::FanCurve(idx, points) => {
@@ -531,9 +533,24 @@ impl Component for ProfileEditor {
             }
         }
     }
+
+    /// The editor is closed, save the changes of the last moment.
+    fn shutdown(&mut self, _widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
+        if self.unsaved {
+            self.save();
+        }
+    }
 }
 
 impl ProfileEditor {
+    fn save(&mut self) {
+        self.unsaved = false;
+        STATE.emit(TailorStateMsg::UpdateProfileSettings {
+            name: self.name.clone(),
+            profile: self.info.clone(),
+        });
+    }
+
     fn cpu_profile(&mut self) -> &mut CpuProfile {
         self.info.cpu.get_or_insert_with(CpuProfile::default)
     }

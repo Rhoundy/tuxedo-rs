@@ -78,6 +78,8 @@ pub enum DashboardCommand {
         cpu_frequency: Option<u32>,
         /// In W
         cpu_power: Option<f64>,
+        /// The power of the CPU can be read.
+        has_cpu_power: bool,
         /// `None` if there is no NVIDIA graphics card or its power can't be read.
         gpu_power: Option<GpuPower>,
         has_gpu: bool,
@@ -208,6 +210,11 @@ impl Component for Dashboard {
                     let mut cpu_energy = CpuEnergy::new();
                     let gpu = nvidia_gpu();
                     let mut gpu_power = None;
+                    // nvidia-smi doesn't answer if the driver has problems. A call that didn't
+                    // answer in time is kept, so that only one runs at a time.
+                    let mut gpu_read = None;
+                    // Read the power at the start and when the card wakes up.
+                    let mut read_gpu_now = true;
                     let mut count: u32 = 0;
                     loop {
                         if let (true, Some(connection)) =
@@ -217,16 +224,21 @@ impl Component for Dashboard {
                             if let Some(gpu) = &gpu {
                                 if !gpu_active(gpu) {
                                     gpu_power = Some(GpuPower::Sleeping);
-                                } else if count.is_multiple_of(GPU_POWER_INTERVAL)
-                                    || matches!(gpu_power, Some(GpuPower::Sleeping) | None)
-                                {
-                                    // nvidia-smi doesn't answer if the driver has problems.
-                                    let read = tokio::task::spawn_blocking(gpu_power_draw);
-                                    gpu_power = tokio::time::timeout(NVIDIA_SMI_TIMEOUT, read)
+                                    read_gpu_now = true;
+                                } else if read_gpu_now || count.is_multiple_of(GPU_POWER_INTERVAL) {
+                                    read_gpu_now = false;
+                                    let read = gpu_read.get_or_insert_with(|| {
+                                        tokio::task::spawn_blocking(gpu_power_draw)
+                                    });
+                                    gpu_power = match tokio::time::timeout(NVIDIA_SMI_TIMEOUT, read)
                                         .await
-                                        .ok()
-                                        .and_then(Result::ok)
-                                        .flatten();
+                                    {
+                                        Ok(power) => {
+                                            gpu_read = None;
+                                            power.ok().flatten()
+                                        }
+                                        Err(_) => None,
+                                    };
                                 }
                             }
                             count = count.wrapping_add(1);
@@ -234,6 +246,7 @@ impl Component for Dashboard {
                                 fans,
                                 cpu_frequency: cpu_frequency(),
                                 cpu_power: cpu_energy.power(),
+                                has_cpu_power: cpu_energy.path.is_some(),
                                 gpu_power,
                                 has_gpu: gpu.is_some(),
                             };
@@ -280,11 +293,12 @@ impl Component for Dashboard {
                 fans,
                 cpu_frequency,
                 cpu_power,
+                has_cpu_power,
                 gpu_power,
                 has_gpu,
             } => {
                 if self.values.is_empty() {
-                    self.create_values(widgets, has_gpu);
+                    self.create_values(widgets, has_cpu_power, has_gpu);
                 }
                 self.update_values(&fans, cpu_frequency, cpu_power, gpu_power);
             }
@@ -294,14 +308,14 @@ impl Component for Dashboard {
 }
 
 impl Dashboard {
-    fn create_values(&mut self, widgets: &DashboardWidgets, has_gpu: bool) {
+    fn create_values(&mut self, widgets: &DashboardWidgets, has_cpu_power: bool, has_gpu: bool) {
         let fans = hardware_capabilities().map_or(0, |caps| caps.num_of_fans as usize);
 
         // On TUXEDO laptops with two fans, the first one cools the CPU and the second one the GPU.
-        let mut cpu = vec![
-            (Sensor::CpuFrequency, "Frequency"),
-            (Sensor::CpuPower, "Power"),
-        ];
+        let mut cpu = vec![(Sensor::CpuFrequency, "Frequency")];
+        if has_cpu_power {
+            cpu.push((Sensor::CpuPower, "Power"));
+        }
         let mut gpu = Vec::new();
         if fans >= 1 {
             cpu.insert(0, (Sensor::Temperature(0), "Temperature"));
@@ -455,7 +469,9 @@ impl CpuEnergy {
             .find(|path| {
                 std::fs::read_to_string(path.join("name"))
                     .is_ok_and(|name| name.trim() == "package-0")
-            });
+            })
+            // Newer kernels only allow root to read the energy counter.
+            .filter(|path| read_number(&path.join("energy_uj")).is_some());
         let max_range = path
             .as_ref()
             .and_then(|path| read_number(&path.join("max_energy_range_uj")))

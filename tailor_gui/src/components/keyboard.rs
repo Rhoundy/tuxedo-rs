@@ -382,43 +382,32 @@ impl Keyboard {
             return;
         };
 
-        let mut changed_profiles = Vec::new();
-        for profile in &self.profiles {
-            let mut data = profile.data.clone();
-            for device in &capabilities.led_devices {
-                let Some(group) = self.groups.iter().find(|group| {
+        // The color profile each LED should use.
+        let leds: Vec<LedProfile> = capabilities
+            .led_devices
+            .iter()
+            .filter_map(|device| {
+                let group = self.groups.iter().find(|group| {
                     group.device_name == device.device_name
                         && group.function == function_group(&device.function)
-                }) else {
-                    continue;
-                };
-                match data.leds.iter_mut().find(|led| {
-                    led.device_name == device.device_name && led.function == device.function
-                }) {
-                    Some(led) => group.profile_name.clone_into(&mut led.profile),
-                    None => data.leds.push(LedProfile {
-                        device_name: device.device_name.clone(),
-                        function: device.function.clone(),
-                        profile: group.profile_name.clone(),
-                        mode: device.mode,
-                    }),
-                }
-            }
-            if data != profile.data {
-                changed_profiles.push(FullProfileInfo {
-                    name: profile.name.clone(),
-                    data,
-                });
-            }
-        }
+                })?;
+                Some(LedProfile {
+                    device_name: device.device_name.clone(),
+                    function: device.function.clone(),
+                    profile: group.profile_name.clone(),
+                    mode: device.mode,
+                })
+            })
+            .collect();
+        let names: Vec<String> = self
+            .profiles
+            .iter()
+            .map(|profile| profile.name.clone())
+            .collect();
 
-        // Updating a keyboard with one LED per key takes a while, so only send the changed
-        // colors. All of them when the profiles start using them, so that none is missing.
-        let all_colors = !changed_profiles.is_empty();
-        let color_profiles: Vec<(String, ColorProfile)> = self
+        let color_profiles: Vec<(String, ColorProfile, bool)> = self
             .groups
             .iter()
-            .filter(|group| all_colors || group.changed)
             .map(|group| {
                 let scale = group.brightness / 100.0;
                 let channel = |value: u8| (value as f64 * scale).round() as u8;
@@ -427,7 +416,8 @@ impl Keyboard {
                     g: channel(group.color.g),
                     b: channel(group.color.b),
                 };
-                (group.profile_name.clone(), ColorProfile::Single(color))
+                let profile = ColorProfile::Single(color);
+                (group.profile_name.clone(), profile, group.changed)
             })
             .collect();
         for group in &mut self.groups {
@@ -437,7 +427,47 @@ impl Keyboard {
         let active_profile = self.active_profile.clone();
         // In this order, so the color profiles exist before the profiles use them.
         relm4::spawn(async move {
-            for (name, profile) in color_profiles {
+            // Change the profiles as tailord has them, not the copies of the GUI, which
+            // might be outdated. A profile that can't be read is left unchanged.
+            let mut changed_profiles = Vec::new();
+            for name in names {
+                let mut data = match connection.get_global_profile(&name).await {
+                    Ok(data) => data,
+                    Err(err) => {
+                        STATE.emit(TailorStateMsg::Error(format!(
+                            "Failed to read the profile \"{name}\": {err}"
+                        )));
+                        continue;
+                    }
+                };
+                let mut changed = false;
+                for new_led in &leds {
+                    match data.leds.iter_mut().find(|led| {
+                        led.device_name == new_led.device_name && led.function == new_led.function
+                    }) {
+                        Some(led) if led.profile == new_led.profile => {}
+                        Some(led) => {
+                            new_led.profile.clone_into(&mut led.profile);
+                            changed = true;
+                        }
+                        None => {
+                            data.leds.push(new_led.clone());
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    changed_profiles.push(FullProfileInfo { name, data });
+                }
+            }
+
+            // Updating a keyboard with one LED per key takes a while, so only send the changed
+            // colors. All of them when the profiles start using them, so that none is missing.
+            let all_colors = !changed_profiles.is_empty();
+            for (name, profile, changed) in color_profiles {
+                if !(all_colors || changed) {
+                    continue;
+                }
                 if let Err(err) = connection.add_led_profile(&name, &profile).await {
                     STATE.emit(TailorStateMsg::Error(err.to_string()));
                     return;
