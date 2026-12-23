@@ -15,7 +15,8 @@ use crate::state::{hardware_capabilities, tailor_connection, STATE};
 use crate::templates;
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-/// Reading the power of the NVIDIA card delays its sleep, so read it rarely.
+/// Reading the power of the NVIDIA card delays its sleep, so read it rarely
+/// while it's idle and could sleep. Its idle power hardly changes.
 const GPU_POWER_INTERVAL: u32 = 8;
 const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_secs(5);
 const CPUFREQ_DIR: &str = "/sys/devices/system/cpu/cpufreq";
@@ -215,6 +216,8 @@ impl Component for Dashboard {
                     let mut gpu_read = None;
                     // Read the power at the start and when the card wakes up.
                     let mut read_gpu_now = true;
+                    // A working card doesn't sleep, so its power is read every time.
+                    let mut gpu_busy = false;
                     let mut count: u32 = 0;
                     loop {
                         if let (true, Some(connection)) =
@@ -225,20 +228,29 @@ impl Component for Dashboard {
                                 if !gpu_active(gpu) {
                                     gpu_power = Some(GpuPower::Sleeping);
                                     read_gpu_now = true;
-                                } else if read_gpu_now || count.is_multiple_of(GPU_POWER_INTERVAL) {
+                                } else if read_gpu_now
+                                    || gpu_busy
+                                    || gpu_drives_display(gpu)
+                                    || count.is_multiple_of(GPU_POWER_INTERVAL)
+                                {
                                     read_gpu_now = false;
                                     let read = gpu_read.get_or_insert_with(|| {
                                         tokio::task::spawn_blocking(gpu_power_draw)
                                     });
-                                    gpu_power = match tokio::time::timeout(NVIDIA_SMI_TIMEOUT, read)
-                                        .await
+                                    let reading = match tokio::time::timeout(
+                                        NVIDIA_SMI_TIMEOUT,
+                                        read,
+                                    )
+                                    .await
                                     {
-                                        Ok(power) => {
+                                        Ok(reading) => {
                                             gpu_read = None;
-                                            power.ok().flatten()
+                                            reading.ok().flatten()
                                         }
                                         Err(_) => None,
                                     };
+                                    gpu_busy = reading.is_some_and(|(_, idle)| !idle);
+                                    gpu_power = reading.map(|(power, _)| power);
                                 }
                             }
                             count = count.wrapping_add(1);
@@ -526,26 +538,78 @@ fn gpu_active(device: &std::path::Path) -> bool {
         .is_ok_and(|status| status.trim() == "active")
 }
 
-/// Power of the NVIDIA graphics card. Only call this if it's awake.
-fn gpu_power_draw() -> Option<GpuPower> {
+/// Check if a monitor is connected to the NVIDIA graphics card. It can't sleep then.
+fn gpu_drives_display(device: &std::path::Path) -> bool {
+    let Ok(cards) = std::fs::read_dir(device.join("drm")) else {
+        return false;
+    };
+    cards.filter_map(Result::ok).any(|card| {
+        // Connectors of `card0` are called like `card0-DP-1`.
+        let prefix = format!("{}-", card.file_name().to_string_lossy());
+        std::fs::read_dir(card.path())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|connector| {
+                connector.file_name().to_string_lossy().starts_with(&prefix)
+                    && std::fs::read_to_string(connector.path().join("status"))
+                        .is_ok_and(|status| status.trim() == "connected")
+            })
+    })
+}
+
+/// Power of the NVIDIA graphics card and whether it's idle.
+/// Only call this if it's awake.
+fn gpu_power_draw() -> Option<(GpuPower, bool)> {
     let output = std::process::Command::new("nvidia-smi")
         .args([
-            "--query-gpu=power.draw,power.max_limit",
+            "--query-gpu=power.draw,power.max_limit,pstate",
             "--format=csv,noheader,nounits",
         ])
         .output()
         .ok()?;
     let output = String::from_utf8(output.stdout).ok()?;
-    let mut values = output
-        .lines()
-        .next()?
-        .split(',')
-        .map(|value| value.trim().parse::<f64>());
+    parse_gpu_power(output.lines().next()?)
+}
+
+/// Parse a line like `8.75, 175.00, P8` of `nvidia-smi`.
+fn parse_gpu_power(line: &str) -> Option<(GpuPower, bool)> {
+    let mut values = line.split(',').map(str::trim);
     // Values that aren't supported are reported as "[N/A]".
-    let power = values.next()?.ok()?;
+    let power = values.next()?.parse::<f64>().ok()?;
     let limit = values
         .next()
-        .and_then(Result::ok)
+        .and_then(|limit| limit.parse::<f64>().ok())
         .filter(|limit| *limit > 0.0);
-    Some(GpuPower::Active(power, limit))
+    // P8 and higher are the idle performance states. An unknown state counts as
+    // idle, so the card can still sleep.
+    let idle = values
+        .next()
+        .and_then(|state| state.strip_prefix('P')?.parse::<u8>().ok())
+        .is_none_or(|state| state >= 8);
+    Some((GpuPower::Active(power, limit), idle))
+}
+
+#[cfg(test)]
+mod test {
+    use super::{parse_gpu_power, GpuPower};
+
+    fn parse(line: &str) -> Option<(f64, Option<f64>, bool)> {
+        parse_gpu_power(line).map(|(power, idle)| match power {
+            GpuPower::Active(power, limit) => (power, limit, idle),
+            GpuPower::Sleeping => unreachable!(),
+        })
+    }
+
+    #[test]
+    fn test_parse_gpu_power() {
+        assert_eq!(parse("8.75, 175.00, P8"), Some((8.75, Some(175.0), true)));
+        assert_eq!(
+            parse("27.31, 175.00, P2"),
+            Some((27.31, Some(175.0), false))
+        );
+        assert_eq!(parse("27.31, [N/A], P0"), Some((27.31, None, false)));
+        assert_eq!(parse("9.00, 175.00, [N/A]"), Some((9.0, Some(175.0), true)));
+        assert_eq!(parse("[N/A], [N/A], P8"), None);
+    }
 }
